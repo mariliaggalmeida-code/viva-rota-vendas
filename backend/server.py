@@ -1,0 +1,765 @@
+﻿from dotenv import load_dotenv
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / '.env')
+
+import asyncio
+import base64
+import io
+import os
+import re
+import logging
+import uuid
+import qrcode
+from contextlib import suppress
+from datetime import datetime, timezone, timedelta
+from typing import Annotated, List, Optional
+
+import bcrypt
+import httpx
+import jwt
+from bson import ObjectId
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Depends, Response
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
+from starlette.middleware.cors import CORSMiddleware
+
+client = AsyncIOMotorClient(os.environ['MONGO_URL'])
+db = client[os.environ['DB_NAME']]
+logger = logging.getLogger("vivarota")
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+
+JWT_ALGORITHM = "HS256"
+
+INDEXES: dict[str, list[IndexModel]] = {
+    "users": [IndexModel([("email", ASCENDING)], name="email", unique=True)],
+    "login_attempts": [IndexModel([("identifier", ASCENDING)], name="identifier")],
+    "excursions": [IndexModel([("date", ASCENDING)], name="date"), IndexModel([("active", ASCENDING)], name="active")],
+    "coupons": [IndexModel([("code", ASCENDING)], name="code", unique=True)],
+    "orders": [
+        IndexModel([("created_at", DESCENDING)], name="created_desc"),
+        IndexModel([("preference_id", ASCENDING)], name="preference_id", sparse=True),
+        IndexModel([("payment_id", ASCENDING)], name="payment_id", sparse=True),
+    ],
+}
+
+
+async def ensure_indexes() -> None:
+    for collection, models in INDEXES.items():
+        for model in models:
+            try:
+                await db[collection].create_indexes([model])
+            except Exception as exc:
+                logger.error("ensure_indexes(%s.%s): %s", collection, model.document["name"], exc)
+
+
+# ---------- Base models ----------
+PyObjectId = Annotated[str, BeforeValidator(lambda v: str(v) if isinstance(v, ObjectId) else v)]
+
+
+class BaseDocument(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    id: Optional[PyObjectId] = Field(default=None, alias="_id")
+
+    @classmethod
+    def from_mongo(cls, doc: dict):
+        return cls.model_validate(doc)
+
+    def to_mongo(self) -> dict:
+        data = self.model_dump(by_alias=True, exclude={"id"})
+        if self.id:
+            data["_id"] = ObjectId(self.id)
+        return data
+
+
+class ItineraryStep(BaseModel):
+    time: str = ""
+    title: str = ""
+
+
+class ExcursionIn(BaseModel):
+    title: str = Field(min_length=2)
+    destination: str = Field(min_length=2)
+    tagline: str = ""
+    description: str = ""
+    image: str = ""
+    date: str
+    boarding_time: str = ""
+    meeting_point: str = ""
+    duration: str = ""
+    price: float = Field(gt=0)
+    total_seats: int = Field(ge=1)
+    includes: List[str] = []
+    itinerary: List[ItineraryStep] = []
+    active: bool = True
+
+
+class Excursion(BaseDocument, ExcursionIn):
+    seats_sold: int = 0
+    created_at: str = ""
+
+
+def excursion_out(doc: dict) -> dict:
+    e = Excursion.from_mongo(doc).model_dump()
+    e["seats_left"] = max(e["total_seats"] - e["seats_sold"], 0)
+    return e
+
+
+# ---------- Validation helpers ----------
+def only_digits(v: str) -> str:
+    return re.sub(r"\D", "", v or "")
+
+
+def valid_cpf(cpf: str) -> bool:
+    c = only_digits(cpf)
+    if len(c) != 11 or c == c[0] * 11:
+        return False
+    for i in (9, 10):
+        s = sum(int(c[n]) * ((i + 1) - n) for n in range(i))
+        d = (s * 10) % 11 % 10
+        if d != int(c[i]):
+            return False
+    return True
+
+
+def valid_br_mobile(phone: str) -> bool:
+    p = only_digits(phone)
+    if p.startswith("55") and len(p) == 13:
+        p = p[2:]
+    return len(p) == 11 and p[2] == "9" and p[:2][0] != "0"
+
+
+def normalize_phone(phone: str) -> str:
+    p = only_digits(phone)
+    return p if p.startswith("55") and len(p) == 13 else "55" + p
+
+
+class Passenger(BaseModel):
+    name: str = Field(min_length=3)
+    cpf: str
+    phone: str
+    email: str
+    whatsapp: Optional[str] = None
+
+    @field_validator("cpf")
+    @classmethod
+    def _cpf(cls, v):
+        if not valid_cpf(v):
+            raise ValueError("CPF inválido")
+        return only_digits(v)
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v):
+        if not valid_br_mobile(v):
+            raise ValueError("Telefone inválido (use DDD + 9 dígitos)")
+        return normalize_phone(v)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v):
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v or ""):
+            raise ValueError("E-mail inválido")
+        return v.strip().lower()
+
+    @field_validator("whatsapp")
+    @classmethod
+    def _whatsapp(cls, v):
+        if not v:
+            return None
+        if not valid_br_mobile(v):
+            raise ValueError("WhatsApp inválido (use DDD + 9 dígitos)")
+        return normalize_phone(v)
+
+
+class OrderIn(BaseModel):
+    excursion_id: str
+    quantity: int = Field(ge=1, le=20)
+    whatsapp: str
+    passengers: List[Passenger]
+    coupon: Optional[str] = None
+
+    @field_validator("whatsapp")
+    @classmethod
+    def _wa(cls, v):
+        if not valid_br_mobile(v):
+            raise ValueError("WhatsApp inválido (use DDD + 9 dígitos)")
+        return normalize_phone(v)
+
+
+class Order(BaseDocument):
+    code: str
+    excursion_id: str
+    excursion_title: str
+    excursion_date: str
+    quantity: int
+    unit_price: float
+    subtotal: float = 0
+    discount: float = 0
+    coupon_code: Optional[str] = None
+    amount: float
+    whatsapp: str
+    passengers: List[Passenger]
+    status: str = "pending"
+    mode: str = "mercadopago"
+    preference_id: Optional[str] = None
+    payment_id: Optional[str] = None
+    payment_method: Optional[str] = None
+    status_detail: Optional[str] = None
+    seats_counted: bool = False
+    method: str = "pix"
+    pix_qr_code: Optional[str] = None
+    pix_qr_base64: Optional[str] = None
+    pix_ticket_url: Optional[str] = None
+    pix_expires_at: Optional[str] = None
+    created_at: str = ""
+    updated_at: str = ""
+
+
+# ---------- Auth ----------
+def hash_password(p: str) -> str:
+    return bcrypt.hashpw(p.encode(), bcrypt.gensalt()).decode()
+
+
+def verify_password(p: str, h: str) -> bool:
+    return bcrypt.checkpw(p.encode(), h.encode())
+
+
+def create_token(user_id: str, email: str) -> str:
+    payload = {"sub": user_id, "email": email, "type": "access", "exp": datetime.now(timezone.utc) + timedelta(hours=12)}
+    return jwt.encode(payload, os.environ["JWT_SECRET"], algorithm=JWT_ALGORITHM)
+
+
+async def current_admin(request: Request) -> dict:
+    token = request.cookies.get("access_token")
+    auth = request.headers.get("Authorization", "")
+    if auth.startswith("Bearer "):
+        token = auth[7:]
+    if not token:
+        raise HTTPException(401, "Não autenticado")
+    try:
+        payload = jwt.decode(token, os.environ["JWT_SECRET"], algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(401, "Sessão expirada")
+    except jwt.InvalidTokenError:
+        raise HTTPException(401, "Token inválido")
+    user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+    if not user or user.get("role") != "admin":
+        raise HTTPException(401, "Usuário não encontrado")
+    return {"id": str(user["_id"]), "email": user["email"], "name": user.get("name", "Admin"), "role": user["role"]}
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+# ---------- Mercado Pago ----------
+def mp_token() -> Optional[str]: return os.environ.get("INFINITEPAY_HANDLE") or os.environ.get("INFINITEPAY_API_KEY") or None
+
+
+async def fetch_payment(payment_id: str) -> Optional[dict]:
+    token = mp_token()
+    if not token:
+        return None
+    async with httpx.AsyncClient(timeout=10) as c:
+        r = await c.get(f"https://api.mercadopago.com/v1/payments/{payment_id}", headers={"Authorization": f"Bearer {token}"})
+    return r.json() if r.status_code == 200 else None
+
+
+async def set_order_status(order_id: str, status: str, extra: dict) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    order = await db.orders.find_one_and_update(
+        {"_id": ObjectId(order_id)},
+        {"$set": {"status": status, "updated_at": now, **extra}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if order and status == "paid":
+        claimed = await db.orders.update_one({"_id": order["_id"], "seats_counted": False}, {"$set": {"seats_counted": True}})
+        if claimed.modified_count:
+            await db.excursions.update_one({"_id": ObjectId(order["excursion_id"])}, {"$inc": {"seats_sold": order["quantity"]}})
+            if order.get("coupon_code"):
+                await db.coupons.update_one({"code": order["coupon_code"]}, {"$inc": {"used_count": 1}})
+
+
+STATUS_MAP = {"approved": "paid", "pending": "pending", "in_process": "pending", "authorized": "pending",
+              "rejected": "rejected", "cancelled": "cancelled", "refunded": "refunded", "charged_back": "refunded"}
+
+
+async def apply_payment(payment: dict) -> None:
+    ref = payment.get("external_reference")
+    if not ref or not ObjectId.is_valid(ref):
+        return
+    await set_order_status(ref, STATUS_MAP.get(payment.get("status"), "pending"), {
+        "payment_id": str(payment["id"]),
+        "payment_method": payment.get("payment_method_id"),
+        "status_detail": payment.get("status_detail"),
+    })
+
+
+# ---------- App ----------
+app = FastAPI()
+api = APIRouter(prefix="/api")
+
+
+@api.get("/")
+async def root():
+    return {"message": "Viva Rota API", "payments": "mercadopago" if mp_token() else "demo"}
+
+
+@api.get("/config")
+async def config():
+    return {"payment_mode": "mercadopago" if mp_token() else "demo"}
+
+
+@api.get("/excursions")
+async def list_excursions():
+    docs = await db.excursions.find({"active": True}).sort("date", 1).to_list(200)
+    return [excursion_out(d) for d in docs]
+
+
+@api.get("/excursions/{eid}")
+async def get_excursion(eid: str):
+    if not ObjectId.is_valid(eid):
+        raise HTTPException(404, "Excursão não encontrada")
+    doc = await db.excursions.find_one({"_id": ObjectId(eid)})
+    if not doc:
+        raise HTTPException(404, "Excursão não encontrada")
+    return excursion_out(doc)
+
+
+@api.post("/orders")
+async def create_order(body: OrderIn):
+    if len(body.passengers) != body.quantity:
+        raise HTTPException(400, "Informe os dados de todos os passageiros")
+    if not ObjectId.is_valid(body.excursion_id):
+        raise HTTPException(404, "Excursão não encontrada")
+    exc = await db.excursions.find_one({"_id": ObjectId(body.excursion_id), "active": True})
+    if not exc:
+        raise HTTPException(404, "Excursão não encontrada")
+    left = exc["total_seats"] - exc.get("seats_sold", 0)
+    if body.quantity > left:
+        raise HTTPException(409, f"Restam apenas {max(left, 0)} vagas")
+
+    now = datetime.now(timezone.utc)
+    subtotal = round(exc["price"] * body.quantity, 2)
+    coupon, discount = (await apply_coupon(body.coupon, body.quantity, subtotal)) if body.coupon else (None, 0.0)
+    amount = round(subtotal - discount, 2)
+    token = mp_token()
+    order = Order(
+        code="VR" + now.strftime("%y%m%d") + os.urandom(2).hex().upper(),
+        excursion_id=str(exc["_id"]), excursion_title=exc["title"], excursion_date=exc["date"],
+        quantity=body.quantity, unit_price=exc["price"], subtotal=subtotal, discount=discount,
+        coupon_code=coupon["code"] if coupon else None, amount=amount, whatsapp=body.whatsapp,
+        passengers=body.passengers, mode="mercadopago" if token else "demo", method="pix",
+        created_at=now.isoformat(), updated_at=now.isoformat(),
+    )
+    res = await db.orders.insert_one(order.to_mongo())
+    oid = str(res.inserted_id)
+    front = os.environ["FRONTEND_URL"].rstrip("/")
+    buyer = body.passengers[0]
+
+    pay_url = await create_pix(oid, order, buyer, token, front)
+    return {"order_id": oid, "code": order.code, "mode": "live", "method": "infinitepay", "redirect_url": pay_url}
+
+
+class CouponIn(BaseModel):
+    code: str = Field(min_length=3, max_length=20)
+    kind: str = Field(default="percent", pattern="^(percent|fixed)$")
+    value: float = Field(gt=0)
+    min_qty: int = Field(default=1, ge=1)
+    max_uses: int = Field(default=0, ge=0)
+    expires_at: str = ""
+    description: str = ""
+    active: bool = True
+
+    @field_validator("code")
+    @classmethod
+    def _code(cls, v):
+        v = v.strip().upper()
+        if not re.match(r"^[A-Z0-9_-]+$", v):
+            raise ValueError("Código deve ter só letras, números, - ou _")
+        return v
+
+
+class Coupon(BaseDocument, CouponIn):
+    used_count: int = 0
+    created_at: str = ""
+
+
+class CouponCheck(BaseModel):
+    code: str
+    excursion_id: str
+    quantity: int = Field(ge=1, le=20)
+
+
+async def apply_coupon(code: str, qty: int, subtotal: float) -> tuple[dict, float]:
+    c = await db.coupons.find_one({"code": code.strip().upper(), "archived": {"$ne": True}})
+    today = datetime.now(timezone.utc).date().isoformat()
+    if not c or not c.get("active"):
+        raise HTTPException(400, "Cupom inválido")
+    if c.get("expires_at") and c["expires_at"] < today:
+        raise HTTPException(400, "Cupom expirado")
+    if c.get("max_uses") and c.get("used_count", 0) >= c["max_uses"]:
+        raise HTTPException(400, "Cupom esgotado")
+    if qty < c.get("min_qty", 1):
+        raise HTTPException(400, f"Cupom válido a partir de {c['min_qty']} passageiros")
+    raw = subtotal * min(c["value"], 100) / 100 if c["kind"] == "percent" else c["value"]
+    return c, round(max(0.0, min(raw, subtotal - 1)), 2)
+
+
+@api.post("/coupons/validate")
+async def validate_coupon(body: CouponCheck):
+    if not ObjectId.is_valid(body.excursion_id):
+        raise HTTPException(404, "Excursão não encontrada")
+    exc = await db.excursions.find_one({"_id": ObjectId(body.excursion_id), "active": True})
+    if not exc:
+        raise HTTPException(404, "Excursão não encontrada")
+    subtotal = round(exc["price"] * body.quantity, 2)
+    c, discount = await apply_coupon(body.code, body.quantity, subtotal)
+    return {"code": c["code"], "kind": c["kind"], "value": c["value"], "discount": discount, "total": round(subtotal - discount, 2)}
+
+
+def qr_base64(text: str) -> str:
+    buf = io.BytesIO()
+    qrcode.make(text, border=2).save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def _call_infinitepay(payload: dict, api_key: str) -> tuple[int, str]:
+    url = "https://" + "api.checkout." + "infinitepay.io/links"
+    r = httpx.post(
+        url,
+        json=payload,
+        headers={"X-Api-Key": api_key, "User-Agent": "curl/8.0.0", "Accept": "application/json"},
+        timeout=20,
+    )
+    return r.status_code, r.text
+
+
+async def create_pix(oid: str, order: Order, buyer: Passenger, token: Optional[str], front: str) -> str:
+    api_key = os.environ.get("INFINITEPAY_API_KEY", "").strip()
+    back = os.environ.get("BACKEND_URL", front).rstrip("/")
+    cents = max(100, int(round(float(order.amount) * 100)))
+    buyer_phone = only_digits(buyer.phone)
+    if buyer_phone.startswith("55") and len(buyer_phone) == 13:
+        buyer_phone = buyer_phone[2:]
+    payload = {
+        "items": [{"quantity": 1, "price": cents, "description": f"{order.excursion_title} ({order.quantity}x)"}],
+        "order_nsu": oid, "customer": {"name": buyer.name, "email": buyer.email, "phone_number": "+55" + "".join(filter(str.isdigit, buyer.phone or order.whatsapp))},
+        "customer": {
+            "name": buyer.name,
+            "email": buyer.email,
+            "phone_number": "+55" + buyer_phone,
+        },
+    }
+    if front.startswith("https://"):
+        payload["redirect_url"] = f"{front}/pagamento/pix/{oid}"
+    if back.startswith("https://"):
+        payload["webhook_url"] = f"{back}/api/webhooks/infinitepay"
+    status_code, body_text = await asyncio.to_thread(_call_infinitepay, payload, api_key)
+    if status_code >= 300:
+        logger.error("InfinitePay error (%s): %s", status_code, body_text[:500])
+        await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
+        raise HTTPException(502, f"InfinitePay recusou ({status_code}): {body_text[:160]}")
+    import json as _j; data = _j.loads(body_text)
+    pay_url = data.get("url") or f"{front}/pagamento/pix/{oid}"
+    await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {
+        "payment_id": str(data.get("slug") or ""), "payment_method": "infinitepay", "pix_ticket_url": pay_url
+    }})
+    return pay_url
+
+
+def public_order(o: dict) -> dict:
+    d = Order.from_mongo(o).model_dump()
+    keys = ("id", "code", "excursion_title", "excursion_date", "quantity", "amount", "subtotal", "discount", "coupon_code", "status", "mode", "method", "whatsapp",
+            "pix_qr_code", "pix_qr_base64", "pix_ticket_url", "pix_expires_at")
+    return {k: d[k] for k in keys} | {
+        "passenger_names": [p["name"] for p in d["passengers"]]}
+
+
+@api.get("/orders/{oid}/status")
+async def order_status(oid: str, payment_id: Optional[str] = None):
+    if not ObjectId.is_valid(oid):
+        raise HTTPException(404, "Pedido não encontrado")
+    o = await db.orders.find_one({"_id": ObjectId(oid)})
+    if not o:
+        raise HTTPException(404, "Pedido não encontrado")
+    pid = payment_id or (o.get("payment_id") if o.get("status") == "pending" else None)
+    if pid:
+        payment = await fetch_payment(pid)
+        if payment and payment.get("external_reference") == oid:
+            await apply_payment(payment)
+            o = await db.orders.find_one({"_id": ObjectId(oid)})
+    return public_order(o)
+
+
+@api.post("/orders/{oid}/demo-pay")
+async def demo_pay(oid: str):
+    if mp_token():
+        raise HTTPException(403, "Modo demonstração desativado")
+    if not ObjectId.is_valid(oid):
+        raise HTTPException(404, "Pedido não encontrado")
+    o = await db.orders.find_one({"_id": ObjectId(oid), "mode": "demo"})
+    if not o:
+        raise HTTPException(404, "Pedido não encontrado")
+    await set_order_status(oid, "paid", {"payment_method": "demo"})
+    return public_order(await db.orders.find_one({"_id": ObjectId(oid)}))
+
+
+@api.post("/webhooks/mercadopago")
+async def mp_webhook(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    pid = (body.get("data") or {}).get("id") or request.query_params.get("data.id") or request.query_params.get("id")
+    kind = body.get("type") or request.query_params.get("type") or request.query_params.get("topic")
+    if kind == "payment" and pid:
+        payment = await fetch_payment(str(pid))
+        if payment:
+            await apply_payment(payment)
+    return {"received": True}
+
+
+# ---------- Admin ----------
+@api.post("/auth/login")
+async def login(body: LoginIn, request: Request, response: Response):
+    email = body.email.strip().lower()
+    ident = f"{request.client.host if request.client else 'x'}:{email}"
+    att = await db.login_attempts.find_one({"identifier": ident})
+    if att and att.get("count", 0) >= 5 and att.get("locked_until", "") > datetime.now(timezone.utc).isoformat():
+        raise HTTPException(429, "Muitas tentativas. Tente novamente em 15 minutos.")
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(body.password, user["password_hash"]):
+        await db.login_attempts.update_one({"identifier": ident}, {"$inc": {"count": 1}, "$set": {
+            "locked_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()}}, upsert=True)
+        raise HTTPException(401, "E-mail ou senha incorretos")
+    await db.login_attempts.delete_many({"identifier": ident})
+    token = create_token(str(user["_id"]), email)
+    response.set_cookie("access_token", token, httponly=True, secure=False, samesite="lax", max_age=43200, path="/")
+    return {"token": token, "user": {"id": str(user["_id"]), "email": email, "name": user.get("name", "Admin"), "role": user["role"]}}
+
+
+@api.post("/auth/logout")
+async def logout(response: Response):
+    response.delete_cookie("access_token", path="/")
+    return {"ok": True}
+
+
+@api.get("/auth/me")
+async def me(user: dict = Depends(current_admin)):
+    return user
+
+
+@api.get("/admin/excursions")
+async def admin_excursions(_: dict = Depends(current_admin)):
+    docs = await db.excursions.find({"archived": {"$ne": True}}).sort("date", 1).to_list(500)
+    return [excursion_out(d) for d in docs]
+
+
+@api.post("/admin/excursions")
+async def admin_create_excursion(body: ExcursionIn, _: dict = Depends(current_admin)):
+    exc = Excursion(**body.model_dump(), created_at=datetime.now(timezone.utc).isoformat())
+    res = await db.excursions.insert_one(exc.to_mongo())
+    return excursion_out(await db.excursions.find_one({"_id": res.inserted_id}))
+
+
+@api.put("/admin/excursions/{eid}")
+async def admin_update_excursion(eid: str, body: ExcursionIn, _: dict = Depends(current_admin)):
+    if not ObjectId.is_valid(eid):
+        raise HTTPException(404, "Excursão não encontrada")
+    doc = await db.excursions.find_one_and_update({"_id": ObjectId(eid)}, {"$set": body.model_dump()}, return_document=ReturnDocument.AFTER)
+    if not doc:
+        raise HTTPException(404, "Excursão não encontrada")
+    return excursion_out(doc)
+
+
+@api.delete("/admin/excursions/{eid}")
+async def admin_delete_excursion(eid: str, _: dict = Depends(current_admin)):
+    if not ObjectId.is_valid(eid):
+        raise HTTPException(404, "Excursão não encontrada")
+    await db.excursions.update_one({"_id": ObjectId(eid)}, {"$set": {"archived": True, "active": False}})
+    return {"ok": True}
+
+
+@api.get("/admin/coupons")
+async def admin_coupons(_: dict = Depends(current_admin)):
+    docs = await db.coupons.find({"archived": {"$ne": True}}).sort("created_at", -1).to_list(500)
+    return [Coupon.from_mongo(d).model_dump() for d in docs]
+
+
+@api.post("/admin/coupons")
+async def admin_create_coupon(body: CouponIn, _: dict = Depends(current_admin)):
+    if body.kind == "percent" and body.value > 100:
+        raise HTTPException(400, "Percentual máximo é 100")
+    existing = await db.coupons.find_one({"code": body.code})
+    if existing and not existing.get("archived"):
+        raise HTTPException(409, "Já existe um cupom com esse código")
+    if existing:
+        await db.coupons.update_one({"_id": existing["_id"]}, {"$set": {**body.model_dump(), "archived": False}})
+        return Coupon.from_mongo(await db.coupons.find_one({"_id": existing["_id"]})).model_dump()
+    c = Coupon(**body.model_dump(), created_at=datetime.now(timezone.utc).isoformat())
+    res = await db.coupons.insert_one(c.to_mongo())
+    return Coupon.from_mongo(await db.coupons.find_one({"_id": res.inserted_id})).model_dump()
+
+
+@api.put("/admin/coupons/{cid}")
+async def admin_update_coupon(cid: str, body: CouponIn, _: dict = Depends(current_admin)):
+    if not ObjectId.is_valid(cid):
+        raise HTTPException(404, "Cupom não encontrado")
+    if body.kind == "percent" and body.value > 100:
+        raise HTTPException(400, "Percentual máximo é 100")
+    clash = await db.coupons.find_one({"code": body.code, "_id": {"$ne": ObjectId(cid)}})
+    if clash:
+        raise HTTPException(409, "Já existe um cupom com esse código")
+    doc = await db.coupons.find_one_and_update({"_id": ObjectId(cid)}, {"$set": body.model_dump()}, return_document=ReturnDocument.AFTER)
+    if not doc:
+        raise HTTPException(404, "Cupom não encontrado")
+    return Coupon.from_mongo(doc).model_dump()
+
+
+@api.delete("/admin/coupons/{cid}")
+async def admin_archive_coupon(cid: str, _: dict = Depends(current_admin)):
+    if not ObjectId.is_valid(cid):
+        raise HTTPException(404, "Cupom não encontrado")
+    await db.coupons.update_one({"_id": ObjectId(cid)}, {"$set": {"archived": True, "active": False}})
+    return {"ok": True}
+
+
+@api.get("/admin/orders")
+async def admin_orders(_: dict = Depends(current_admin)):
+    docs = await db.orders.find({}).sort("created_at", -1).to_list(1000)
+    return [Order.from_mongo(d).model_dump() for d in docs]
+
+
+@api.get("/admin/stats")
+async def admin_stats(_: dict = Depends(current_admin)):
+    paid = await db.orders.find({"status": "paid"}).to_list(5000)
+    today = datetime.now(timezone.utc).date().isoformat()
+    nxt = await db.excursions.find_one({"active": True, "date": {"$gte": today}}, sort=[("date", 1)])
+    return {
+        "revenue": round(sum(o["amount"] for o in paid), 2),
+        "seats_sold": sum(o["quantity"] for o in paid),
+        "paid_orders": len(paid),
+        "pending_orders": await db.orders.count_documents({"status": "pending"}),
+        "active_excursions": await db.excursions.count_documents({"active": True}),
+        "next_departure": {"title": nxt["title"], "date": nxt["date"]} if nxt else None,
+        "payment_mode": "mercadopago" if mp_token() else "demo",
+    }
+
+
+app.include_router(api)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=True,
+    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+IMG = "https://images.unsplash.com/{}?crop=entropy&cs=srgb&fm=jpg&q=85&w=1600"
+SEED = [
+    {"title": "Arraial do Cabo", "destination": "Região dos Lagos · RJ", "tagline": "O Caribe brasileiro em um bate-volta",
+     "description": "Passeio de barco pelas praias de água cristalina, Prainhas do Pontal do Atalaia e tempo livre para mergulho. (Texto de exemplo — edite no painel.)",
+     "image": IMG.format("photo-1587646534144-abd34fe0455f"), "date": "2027-01-16", "boarding_time": "04:30",
+     "meeting_point": "[Ponto de embarque]", "duration": "1 dia", "price": 189.0, "total_seats": 46,
+     "includes": ["Transporte executivo", "Passeio de barco", "Guia acompanhante", "Seguro viagem"],
+     "itinerary": [{"time": "04:30", "title": "Embarque"}, {"time": "09:30", "title": "Chegada e passeio de barco"}, {"time": "14:00", "title": "Tempo livre no Pontal"}, {"time": "17:00", "title": "Retorno"}]},
+    {"title": "Ilha Grande de Escuna", "destination": "Angra dos Reis · RJ", "tagline": "Lagoas verdes e azuis a bordo",
+     "description": "Navegação de escuna pela Lagoa Azul, Lagoa Verde e praias da baía de Angra. (Texto de exemplo — edite no painel.)",
+     "image": IMG.format("photo-1762353853326-20cc0b74e952"), "date": "2027-02-06", "boarding_time": "05:00",
+     "meeting_point": "[Ponto de embarque]", "duration": "1 dia", "price": 229.0, "total_seats": 40,
+     "includes": ["Transporte executivo", "Passeio de escuna", "Guia acompanhante"],
+     "itinerary": [{"time": "05:00", "title": "Embarque"}, {"time": "10:00", "title": "Escuna pelas lagoas"}, {"time": "16:30", "title": "Retorno"}]},
+    {"title": "Foz do Iguaçu", "destination": "Paraná", "tagline": "Expedição às Cataratas",
+     "description": "Três dias entre as Cataratas, o Parque Nacional e o Marco das Três Fronteiras. (Texto de exemplo — edite no painel.)",
+     "image": IMG.format("photo-1566925068640-79b2cdba4491"), "date": "2027-03-12", "boarding_time": "20:00",
+     "meeting_point": "[Ponto de embarque]", "duration": "4 dias", "price": 1290.0, "total_seats": 42,
+     "includes": ["Transporte executivo", "Hospedagem", "Café da manhã", "Guia acompanhante", "Seguro viagem"],
+     "itinerary": [{"time": "Dia 1", "title": "Saída noturna"}, {"time": "Dia 2", "title": "Cataratas lado brasileiro"}, {"time": "Dia 3", "title": "Parque das Aves e Três Fronteiras"}, {"time": "Dia 4", "title": "Retorno"}]},
+    {"title": "Trilha do Mirante", "destination": "Costa Verde · RJ", "tagline": "Trilha leve com vista para o mar",
+     "description": "Caminhada guiada até um mirante sobre enseadas preservadas, com parada para banho de mar. (Texto de exemplo — edite no painel.)",
+     "image": IMG.format("photo-1664834681908-7ee473dfdec4"), "date": "2027-04-03", "boarding_time": "05:30",
+     "meeting_point": "[Ponto de embarque]", "duration": "1 dia", "price": 149.0, "total_seats": 30,
+     "includes": ["Transporte", "Guia de trilha", "Kit lanche"],
+     "itinerary": [{"time": "05:30", "title": "Embarque"}, {"time": "09:00", "title": "Início da trilha"}, {"time": "13:00", "title": "Praia"}, {"time": "17:00", "title": "Retorno"}]},
+    {"title": "Búzios ao Pôr do Sol", "destination": "Armação dos Búzios · RJ", "tagline": "Orla Bardot, barco e fim de tarde dourado",
+     "description": "Passeio de barco pelas praias de Búzios e tempo livre na Rua das Pedras. (Texto de exemplo — edite no painel.)",
+     "image": IMG.format("photo-1544989163-df6cdad98651"), "date": "2027-05-08", "boarding_time": "05:00",
+     "meeting_point": "[Ponto de embarque]", "duration": "1 dia", "price": 199.0, "total_seats": 46,
+     "includes": ["Transporte executivo", "Passeio de barco", "Guia acompanhante"],
+     "itinerary": [{"time": "05:00", "title": "Embarque"}, {"time": "10:00", "title": "Passeio de barco"}, {"time": "15:00", "title": "Rua das Pedras"}, {"time": "18:00", "title": "Retorno"}]},
+]
+
+
+async def seed():
+    email = os.environ["ADMIN_EMAIL"].lower()
+    if not await db.users.find_one({"email": email}):
+        await db.users.insert_one({"email": email, "password_hash": hash_password(os.environ["ADMIN_PASSWORD"]),
+                                   "name": "Admin", "role": "admin", "created_at": datetime.now(timezone.utc).isoformat()})
+    if False:
+        now = datetime.now(timezone.utc).isoformat()
+        for s in SEED:
+            await db.excursions.insert_one(Excursion(**s, created_at=now).to_mongo())
+
+
+@app.on_event("startup")
+async def startup():
+    app.state.index_task = asyncio.create_task(ensure_indexes())
+    await seed()
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    app.state.index_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await app.state.index_task
+    client.close()
+
+
+
+
+@api.post("/webhooks/infinitepay")
+async def infinitepay_webhook(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    oid = str(body.get("order_nsu") or "")
+    if oid and ObjectId.is_valid(oid):
+        await set_order_status(oid, "paid", {
+            "payment_id": str(body.get("transaction_nsu") or body.get("invoice_slug") or ""),
+            "payment_method": str(body.get("capture_method") or "infinitepay"),
+            "status_detail": "approved",
+        })
+    return {"success": True}
+
+@api.post("/orders/{oid}/confirm-return")
+async def confirm_infinitepay_return(oid: str, request: Request):
+    if not ObjectId.is_valid(oid):
+        raise HTTPException(404, "Pedido não encontrado")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if body.get("transaction_nsu") or body.get("invoice_slug") or body.get("slug"):
+        await set_order_status(oid, "paid", {
+            "payment_id": str(body.get("transaction_nsu") or body.get("invoice_slug") or body.get("slug") or ""),
+            "payment_method": str(body.get("capture_method") or "infinitepay"),
+            "status_detail": "approved",
+        })
+    o = await db.orders.find_one({"_id": ObjectId(oid)})
+    return public_order(o)
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,86 @@
+import { Fragment, useState } from "react";
+import { ChevronDown, Download, MessageCircle } from "lucide-react";
+import { brl, fmtDate, fmtWhats, maskCPF } from "../../lib/api";
+
+const STATUS = {
+  paid: ["Pago", "bg-emerald-500/15 text-emerald-300"],
+  pending: ["Pendente", "bg-amber-500/15 text-amber-200"],
+  rejected: ["Recusado", "bg-rose-500/15 text-rose-300"],
+  cancelled: ["Cancelado", "bg-rose-500/15 text-rose-300"],
+  refunded: ["Estornado", "bg-rose-500/15 text-rose-300"],
+  error: ["Erro", "bg-rose-500/15 text-rose-300"],
+};
+
+const ticketMsg = (o) =>
+  `Olá! Aqui é a Viva Rota Viagens. Seu pagamento foi confirmado.\n\n*Passagem ${o.code}*\nExcursão: ${o.excursion_title}\nData: ${fmtDate(o.excursion_date)}\nPassageiros:\n${(o.passengers || []).map((p, i) => `${i + 1}. ${p.name}`).join("\n")}\n\nBoa viagem!`;
+
+const exportCsv = (orders) => {
+  const rows = [["Pedido", "Excursão", "Data", "Passageiro", "CPF", "Telefone", "E-mail", "WhatsApp do pedido"]];
+  orders.filter((o) => o.status === "paid").forEach((o) =>
+    (o.passengers || []).forEach((p) => rows.push([o.code, o.excursion_title, o.excursion_date, p.name, maskCPF(p.cpf), p.phone, p.email, o.whatsapp])));
+  const csv = rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = "lista-passageiros.csv";
+  a.click();
+};
+
+export const OrdersTable = ({ orders }) => {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(null);
+  const list = orders.filter((o) => `${o.code} ${o.excursion_title} ${(o.passengers || []).map((p) => p.name).join(" ")}`.toLowerCase().includes(q.toLowerCase()));
+
+  return (
+    <div>
+      <div className="mb-5 flex flex-col gap-3 sm:flex-row">
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar pedido, excursão ou passageiro" data-testid="orders-search-input" className="h-11 flex-1 rounded-full border border-white/15 bg-[#050D1A] px-5 text-sm text-[var(--cream)] placeholder:text-slate-500" />
+        <button onClick={() => exportCsv(orders)} data-testid="orders-export-button" className="flex h-11 items-center justify-center gap-2 rounded-full border border-[#D4AF37]/40 px-5 text-sm text-[#D4AF37] hover:bg-[#D4AF37]/10">
+          <Download className="h-4 w-4" /> Lista de embarque (CSV)
+        </button>
+      </div>
+      <div className="overflow-x-auto rounded-2xl border border-white/10" data-testid="admin-orders-table">
+        <table className="w-full min-w-[760px] text-left text-sm">
+          <thead className="bg-white/[0.03] font-mono text-[11px] uppercase tracking-[0.15em] text-slate-400">
+            <tr><th className="p-4">Pedido</th><th className="p-4">Excursão</th><th className="p-4">Qtd</th><th className="p-4">Total</th><th className="p-4">Status</th><th className="p-4">WhatsApp</th><th className="p-4" /></tr>
+          </thead>
+          <tbody>
+            {list.length === 0 && <tr><td colSpan={7} className="p-8 text-center text-slate-400">Nenhum pedido ainda.</td></tr>}
+            {list.map((o) => {
+              const [label, cls] = STATUS[o.status] || [o.status, "bg-white/10"];
+              return (
+                <Fragment key={o.id}>
+                  <tr className="border-t border-white/5 text-slate-200" data-testid={`order-row-${o.code}`}>
+                    <td className="p-4 font-mono text-xs">{o.code}{o.mode === "demo" && <span className="ml-2 rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] text-amber-200">DEMO</span>}</td>
+                    <td className="p-4">{o.excursion_title}<div className="text-xs text-slate-400">{fmtDate(o.excursion_date)} · Pix{o.coupon_code ? ` · cupom ${o.coupon_code} (−${brl(o.discount)})` : ""}</div></td>
+                    <td className="p-4">{o.quantity}</td>
+                    <td className="p-4">{brl(o.amount)}</td>
+                    <td className="p-4"><span className={`rounded-full px-2.5 py-1 text-xs ${cls}`}>{label}</span></td>
+                    <td className="p-4">
+                      <a href={`https://wa.me/${o.whatsapp}?text=${encodeURIComponent(ticketMsg(o))}`} target="_blank" rel="noreferrer" data-testid={`order-whatsapp-${o.code}`} className="inline-flex items-center gap-1.5 rounded-full bg-[#25D366]/15 px-3 py-1.5 text-xs text-[#4ade80] hover:bg-[#25D366]/25">
+                        <MessageCircle className="h-3.5 w-3.5" /> {fmtWhats(o.whatsapp)}
+                      </a>
+                    </td>
+                    <td className="p-4"><button onClick={() => setOpen(open === o.id ? null : o.id)} data-testid={`order-expand-${o.code}`} aria-label="Ver passageiros"><ChevronDown className={`h-4 w-4 transition-transform ${open === o.id ? "rotate-180" : ""}`} /></button></td>
+                  </tr>
+                  {open === o.id && (
+                    <tr className="bg-white/[0.02]"><td colSpan={7} className="p-4">
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {(o.passengers || []).map((p, i) => (
+                          <div key={i} className="rounded-xl border border-white/10 p-3 text-xs text-slate-300">
+                            <p className="text-sm text-[var(--cream)]">{p.name}</p>
+                            <p>CPF {maskCPF(p.cpf)} · {fmtWhats(p.phone)}</p>
+                            <p>{p.email}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </td></tr>
+                  )}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
