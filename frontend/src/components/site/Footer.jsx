@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { MessageCircle, Lock, X, ArrowUpRight } from "lucide-react";
 import { LogoMark } from "./Logo";
 
-const WHATSAPP_URL = `https://wa.me/?text=${encodeURIComponent("Olá! Vim pelo site da Viva Rota e gostaria de mais informações.")}`;
+const WHATSAPP_URL = `https://wa.me/551982148704?text=${encodeURIComponent("Olá! Vim pelo site da Viva Rota e gostaria de mais informações.")}`;
 
 export const Footer = () => {
   const [openContact, setOpenContact] = useState(false);
