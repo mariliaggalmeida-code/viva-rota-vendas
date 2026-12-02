@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { MessageCircle, Lock, X, ArrowUpRight } from "lucide-react";
 import { LogoMark } from "./Logo";
 
-const WHATSAPP_URL = "https://wa.me" + encodeURIComponent("Olá! Vim pelo site da Viva Rota e gostaria de mais informações.");
+const WHATSAPP_URL = `https://wa.me/?text=${encodeURIComponent("Olá! Vim pelo site da Viva Rota e gostaria de mais informações.")}`;
 
 export const Footer = () => {
   const [openContact, setOpenContact] = useState(false);
@@ -73,7 +73,7 @@ export const Footer = () => {
             <p className="font-mono text-[10px] uppercase tracking-[0.25em] text-[#D4AF37]">Fale conosco</p>
             <h3 className="mt-2 font-display text-3xl text-[var(--cream)]">Atendimento Viva Rota</h3>
             <p className="mt-4 text-sm leading-relaxed text-slate-300">
-              Um de nossos atendentes vai te atender em breve. Mande sua mensagem, solicitação ou dúvidas — estamos aqui para te atender!
+              Nossa equipe está à disposição para ajudar. Envie sua mensagem, dúvida ou solicitação pelo WhatsApp.
             </p>
 
             <a
