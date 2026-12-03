@@ -7,6 +7,7 @@ load_dotenv(ROOT_DIR / '.env')
 import asyncio
 import base64
 import io
+import json
 import os
 import re
 import logging
@@ -332,6 +333,8 @@ async def get_excursion(eid: str):
 
 @api.post("/orders")
 async def create_order(body: OrderIn):
+    if not os.environ.get("INFINITEPAY_API_KEY", "").strip():
+        raise HTTPException(503, "Pagamento indisponível: configure INFINITEPAY_API_KEY no servidor.")
     if len(body.passengers) != body.quantity:
         raise HTTPException(400, "Informe os dados de todos os passageiros")
     if not ObjectId.is_valid(body.excursion_id):
@@ -448,7 +451,7 @@ async def create_pix(oid: str, order: Order, buyer: Passenger, token: Optional[s
         buyer_phone = buyer_phone[2:]
     payload = {
         "items": [{"quantity": 1, "price": cents, "description": f"{order.excursion_title} ({order.quantity}x)"}],
-        "order_nsu": oid, "customer": {"name": buyer.name, "email": buyer.email, "phone_number": "+55" + "".join(filter(str.isdigit, buyer.phone or order.whatsapp))},
+        "order_nsu": oid,
         "customer": {
             "name": buyer.name,
             "email": buyer.email,
@@ -459,13 +462,27 @@ async def create_pix(oid: str, order: Order, buyer: Passenger, token: Optional[s
         payload["redirect_url"] = f"{front}/pagamento/pix/{oid}"
     if back.startswith("https://"):
         payload["webhook_url"] = f"{back}/api/webhooks/infinitepay"
-    status_code, body_text = await asyncio.to_thread(_call_infinitepay, payload, api_key)
+    try:
+        status_code, body_text = await asyncio.to_thread(_call_infinitepay, payload, api_key)
+    except httpx.HTTPError as exc:
+        logger.exception("Could not reach InfinitePay")
+        await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
+        raise HTTPException(502, "Não foi possível conectar à InfinitePay. Tente novamente.") from exc
     if status_code >= 300:
         logger.error("InfinitePay error (%s): %s", status_code, body_text[:500])
         await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
         raise HTTPException(502, f"InfinitePay recusou ({status_code}): {body_text[:160]}")
-    import json as _j; data = _j.loads(body_text)
-    pay_url = data.get("url") or f"{front}/pagamento/pix/{oid}"
+    try:
+        data = json.loads(body_text)
+    except json.JSONDecodeError as exc:
+        logger.error("InfinitePay returned invalid JSON: %s", body_text[:500])
+        await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
+        raise HTTPException(502, "A InfinitePay retornou uma resposta inválida. Tente novamente.") from exc
+    pay_url = data.get("url")
+    if not isinstance(pay_url, str) or not re.match(r"^https?://", pay_url):
+        logger.error("InfinitePay response missing a valid checkout URL: %s", body_text[:500])
+        await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
+        raise HTTPException(502, "A InfinitePay não retornou um link de pagamento válido.")
     await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {
         "payment_id": str(data.get("slug") or ""), "payment_method": "infinitepay", "pix_ticket_url": pay_url
     }})

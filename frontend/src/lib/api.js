@@ -1,6 +1,11 @@
 ﻿import axios from "axios";
 
-export const API = `${process.env.REACT_APP_BACKEND_URL || "http://localhost:8001"}/api`;
+const defaultBackendUrl = process.env.NODE_ENV === "production"
+  ? "https://viva-rota-vendas.onrender.com"
+  : "http://localhost:8001";
+const backendUrl = (process.env.REACT_APP_BACKEND_URL || defaultBackendUrl).replace(/\/+$/, "");
+
+export const API = `${backendUrl}/api`;
 export const api = axios.create({ baseURL: API });
 api.interceptors.request.use((c) => {
   const t = localStorage.getItem("vr_token");
