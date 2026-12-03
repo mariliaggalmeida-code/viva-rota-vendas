@@ -25,6 +25,7 @@ export default function PixPayment() {
   const [order, setOrder] = useState(null);
   const [simulating, setSimulating] = useState(false);
   const { left, label } = useCountdown(order?.pix_expires_at);
+  const isInfinitePay = order?.mode === "infinitepay" || order?.payment_method === "infinitepay";
 
   const load = useCallback(() => api.get(`/orders/${id}/status`).then((r) => setOrder(r.data)).catch(() => {}), [id]);
 
@@ -70,25 +71,49 @@ export default function PixPayment() {
         <div className="mx-auto grid max-w-5xl items-center gap-12 lg:grid-cols-2">
           <div>
             <Eyebrow>Pedido {order.code}</Eyebrow>
-            <h1 className="mt-4 font-display text-5xl leading-[0.95] text-[var(--cream)] sm:text-6xl">Pague com <em className="gold-text">Pix</em></h1>
-            <p className="mt-5 text-base text-slate-300">Abra o app do seu banco, escolha Pix &gt; Ler QR code, ou copie o código abaixo. A confirmação aparece aqui automaticamente.</p>
+            <h1 className="mt-4 font-display text-5xl leading-[0.95] text-[var(--cream)] sm:text-6xl">
+              {isInfinitePay ? <>Confirme seu <em className="gold-text">pagamento</em></> : <>Pague com <em className="gold-text">Pix</em></>}
+            </h1>
+            <p className="mt-5 text-base text-slate-300">
+              {isInfinitePay
+                ? "Estamos aguardando a confirmação da InfinitePay. Esta página será atualizada automaticamente."
+                : "Abra o app do seu banco, escolha Pix > Ler QR code, ou copie o código abaixo. A confirmação aparece aqui automaticamente."}
+            </p>
             <div className="mt-8 grid grid-cols-2 gap-6 border-t border-white/10 pt-6">
               <div>
                 <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-slate-400">Valor</p>
                 <p className="mt-1 font-display text-4xl text-[#D4AF37]" data-testid="pix-amount">{brl(order.amount)}</p>
               </div>
-              <div>
+              {!isInfinitePay && <div>
                 <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-slate-400">Expira em</p>
                 <p className="mt-1 font-mono text-3xl text-[var(--cream)]" data-testid="pix-countdown">{left > 0 ? label : "expirado"}</p>
-              </div>
+              </div>}
             </div>
             <p className="mt-6 flex items-center gap-2 text-sm text-slate-300"><Loader2 className="h-4 w-4 animate-spin text-[#D4AF37]" /> Aguardando pagamento…</p>
           </div>
 
           <div className="rounded-[32px] border border-[#D4AF37]/30 bg-[#0A1628] p-6 sm:p-8">
+            {isInfinitePay ? (
+              <div className="space-y-5 text-center">
+                <p className="text-sm leading-relaxed text-slate-300">
+                  Se você ainda não concluiu o pagamento, volte ao checkout seguro da InfinitePay.
+                </p>
+                {order.pix_ticket_url && (
+                  <a
+                    href={order.pix_ticket_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex w-full items-center justify-center rounded-full bg-[#D4AF37] px-6 py-4 text-sm font-semibold text-[#050D1A] transition-colors hover:bg-[#F3E5AB]"
+                  >
+                    Voltar ao pagamento
+                  </a>
+                )}
+              </div>
+            ) : (
+              <>
             {order.mode === "demo" && (
               <div className="mb-5 flex items-start gap-3 rounded-2xl border border-amber-400/40 bg-amber-400/10 p-4 text-sm text-amber-100" data-testid="pix-demo-warning">
-                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" /> MODO DEMONSTRAÇÃO: este QR code não é um Pix real. Configure o Mercado Pago para gerar cobranças reais.
+                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" /> MODO DEMONSTRAÇÃO: este QR code não é um Pix real. Configure a InfinitePay para receber pagamentos.
               </div>
             )}
             {order.pix_qr_base64 && (
@@ -103,6 +128,8 @@ export default function PixPayment() {
               <button onClick={simulate} disabled={simulating} data-testid="pix-simulate-button" className="mt-5 w-full rounded-full border border-amber-300/50 py-3 text-sm text-amber-100 transition-colors hover:bg-amber-300/10">
                 {simulating ? "Simulando…" : "Simular pagamento aprovado (demonstração)"}
               </button>
+            )}
+              </>
             )}
           </div>
         </div>

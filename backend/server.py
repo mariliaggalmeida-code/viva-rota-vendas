@@ -257,8 +257,13 @@ class LoginIn(BaseModel):
     password: str
 
 
-# ---------- Mercado Pago ----------
-def mp_token() -> Optional[str]: return os.environ.get("INFINITEPAY_HANDLE") or os.environ.get("INFINITEPAY_API_KEY") or None
+# ---------- Payment providers ----------
+def infinitepay_api_key() -> str:
+    return os.environ.get("INFINITEPAY_API_KEY", "").strip()
+
+
+def mp_token() -> Optional[str]:
+    return os.environ.get("MERCADOPAGO_ACCESS_TOKEN") or os.environ.get("MP_ACCESS_TOKEN") or None
 
 
 async def fetch_payment(payment_id: str) -> Optional[dict]:
@@ -307,12 +312,12 @@ api = APIRouter(prefix="/api")
 
 @api.get("/")
 async def root():
-    return {"message": "Viva Rota API", "payments": "mercadopago" if mp_token() else "demo"}
+    return {"message": "Viva Rota API", "payments": "infinitepay" if infinitepay_api_key() else "unavailable"}
 
 
 @api.get("/config")
 async def config():
-    return {"payment_mode": "mercadopago" if mp_token() else "demo"}
+    return {"payment_mode": "infinitepay" if infinitepay_api_key() else "unavailable"}
 
 
 @api.get("/excursions")
@@ -333,8 +338,11 @@ async def get_excursion(eid: str):
 
 @api.post("/orders")
 async def create_order(body: OrderIn):
-    if not os.environ.get("INFINITEPAY_API_KEY", "").strip():
+    if not infinitepay_api_key():
         raise HTTPException(503, "Pagamento indisponível: configure INFINITEPAY_API_KEY no servidor.")
+    front = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
+    if not front.startswith(("https://", "http://")):
+        raise HTTPException(503, "Pagamento indisponível: configure FRONTEND_URL no servidor.")
     if len(body.passengers) != body.quantity:
         raise HTTPException(400, "Informe os dados de todos os passageiros")
     if not ObjectId.is_valid(body.excursion_id):
@@ -350,21 +358,19 @@ async def create_order(body: OrderIn):
     subtotal = round(exc["price"] * body.quantity, 2)
     coupon, discount = (await apply_coupon(body.coupon, body.quantity, subtotal)) if body.coupon else (None, 0.0)
     amount = round(subtotal - discount, 2)
-    token = mp_token()
     order = Order(
         code="VR" + now.strftime("%y%m%d") + os.urandom(2).hex().upper(),
         excursion_id=str(exc["_id"]), excursion_title=exc["title"], excursion_date=exc["date"],
         quantity=body.quantity, unit_price=exc["price"], subtotal=subtotal, discount=discount,
         coupon_code=coupon["code"] if coupon else None, amount=amount, whatsapp=body.whatsapp,
-        passengers=body.passengers, mode="mercadopago" if token else "demo", method="pix",
+        passengers=body.passengers, mode="infinitepay", method="pix",
         created_at=now.isoformat(), updated_at=now.isoformat(),
     )
     res = await db.orders.insert_one(order.to_mongo())
     oid = str(res.inserted_id)
-    front = os.environ["FRONTEND_URL"].rstrip("/")
     buyer = body.passengers[0]
 
-    pay_url = await create_pix(oid, order, buyer, token, front)
+    pay_url = await create_pix(oid, order, buyer, front)
     return {"order_id": oid, "code": order.code, "mode": "live", "method": "infinitepay", "redirect_url": pay_url}
 
 
@@ -442,9 +448,9 @@ def _call_infinitepay(payload: dict, api_key: str) -> tuple[int, str]:
     return r.status_code, r.text
 
 
-async def create_pix(oid: str, order: Order, buyer: Passenger, token: Optional[str], front: str) -> str:
-    api_key = os.environ.get("INFINITEPAY_API_KEY", "").strip()
-    back = os.environ.get("BACKEND_URL", front).rstrip("/")
+async def create_pix(oid: str, order: Order, buyer: Passenger, front: str) -> str:
+    api_key = infinitepay_api_key()
+    back = os.environ.get("BACKEND_URL", "https://viva-rota-vendas.onrender.com").strip().rstrip("/")
     cents = max(100, int(round(float(order.amount) * 100)))
     buyer_phone = only_digits(buyer.phone)
     if buyer_phone.startswith("55") and len(buyer_phone) == 13:
@@ -478,6 +484,10 @@ async def create_pix(oid: str, order: Order, buyer: Passenger, token: Optional[s
         logger.error("InfinitePay returned invalid JSON: %s", body_text[:500])
         await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
         raise HTTPException(502, "A InfinitePay retornou uma resposta inválida. Tente novamente.") from exc
+    if not isinstance(data, dict):
+        logger.error("InfinitePay returned an unexpected response: %s", body_text[:500])
+        await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
+        raise HTTPException(502, "A InfinitePay retornou uma resposta inesperada. Tente novamente.")
     pay_url = data.get("url")
     if not isinstance(pay_url, str) or not re.match(r"^https?://", pay_url):
         logger.error("InfinitePay response missing a valid checkout URL: %s", body_text[:500])
@@ -491,7 +501,7 @@ async def create_pix(oid: str, order: Order, buyer: Passenger, token: Optional[s
 
 def public_order(o: dict) -> dict:
     d = Order.from_mongo(o).model_dump()
-    keys = ("id", "code", "excursion_title", "excursion_date", "quantity", "amount", "subtotal", "discount", "coupon_code", "status", "mode", "method", "whatsapp",
+    keys = ("id", "code", "excursion_title", "excursion_date", "quantity", "amount", "subtotal", "discount", "coupon_code", "status", "mode", "method", "payment_method", "whatsapp",
             "pix_qr_code", "pix_qr_base64", "pix_ticket_url", "pix_expires_at")
     return {k: d[k] for k in keys} | {
         "passenger_names": [p["name"] for p in d["passengers"]]}
@@ -505,7 +515,7 @@ async def order_status(oid: str, payment_id: Optional[str] = None):
     if not o:
         raise HTTPException(404, "Pedido não encontrado")
     pid = payment_id or (o.get("payment_id") if o.get("status") == "pending" else None)
-    if pid:
+    if pid and o.get("payment_method") != "infinitepay":
         payment = await fetch_payment(pid)
         if payment and payment.get("external_reference") == oid:
             await apply_payment(payment)
@@ -515,7 +525,7 @@ async def order_status(oid: str, payment_id: Optional[str] = None):
 
 @api.post("/orders/{oid}/demo-pay")
 async def demo_pay(oid: str):
-    if mp_token():
+    if infinitepay_api_key():
         raise HTTPException(403, "Modo demonstração desativado")
     if not ObjectId.is_valid(oid):
         raise HTTPException(404, "Pedido não encontrado")
@@ -664,7 +674,7 @@ async def admin_stats(_: dict = Depends(current_admin)):
         "pending_orders": await db.orders.count_documents({"status": "pending"}),
         "active_excursions": await db.excursions.count_documents({"active": True}),
         "next_departure": {"title": nxt["title"], "date": nxt["date"]} if nxt else None,
-        "payment_mode": "mercadopago" if mp_token() else "demo",
+        "payment_mode": "infinitepay" if infinitepay_api_key() else "unavailable",
     }
 
 
