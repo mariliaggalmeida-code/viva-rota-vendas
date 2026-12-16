@@ -22,6 +22,7 @@ export const ExcursionCard = ({ exc, variant = "small", index = 0 }) => {
         src={exc.image}
         alt={exc.title}
         loading="lazy"
+        decoding="async"
         className="absolute inset-0 h-full w-full object-cover transition-transform duration-[1400ms] ease-out group-hover:scale-[1.06]"
       />
       <div className="absolute inset-0 bg-gradient-to-t from-[#050D1A] via-[#050D1A]/45 to-[#050D1A]/10" />

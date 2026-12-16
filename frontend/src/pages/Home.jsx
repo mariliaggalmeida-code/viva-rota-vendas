@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from "react";
+﻿import { useQuery } from "@tanstack/react-query";
 import { QrCode, Ticket, Users, MessageCircle } from "lucide-react";
 import { Header } from "../components/site/Header";
 import { Footer } from "../components/site/Footer";
@@ -71,15 +71,15 @@ const HowItWorks = () => (
 );
 
 export default function Home() {
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    api.get("/excursions")
-      .then((r) => setItems(Array.isArray(r.data) ? r.data : []))
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false));
-  }, []);
+  const { data, isLoading } = useQuery({
+    queryKey: ["excursions"],
+    queryFn: async () => {
+      const response = await api.get("/excursions");
+      return Array.isArray(response.data) ? response.data : [];
+    },
+  });
+  const items = data || [];
+  const loading = isLoading;
 
   const next = items.find((e) => (e?.seats_left ?? 0) > 0) || items[0];
 

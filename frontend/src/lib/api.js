@@ -6,7 +6,7 @@ const defaultBackendUrl = process.env.NODE_ENV === "production"
 const backendUrl = (process.env.REACT_APP_BACKEND_URL || defaultBackendUrl).replace(/\/+$/, "");
 
 export const API = `${backendUrl}/api`;
-export const api = axios.create({ baseURL: API });
+export const api = axios.create({ baseURL: API, timeout: 15_000 });
 api.interceptors.request.use((c) => {
   const t = localStorage.getItem("vr_token");
   if (t) c.headers.Authorization = `Bearer ${t}`;

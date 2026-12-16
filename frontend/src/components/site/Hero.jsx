@@ -66,7 +66,14 @@ export const Hero = ({ next }) => {
         transition={{ duration: 1.8, ease: [0.76, 0, 0.24, 1] }}
         className="absolute inset-0"
       >
-        <motion.img src={HERO_IMG} alt="Litoral ao pôr do sol" style={{ y, scale }} className="h-full w-full object-cover" />
+        <motion.img
+          src={HERO_IMG}
+          alt="Litoral ao pôr do sol"
+          style={{ y, scale }}
+          className="h-full w-full object-cover"
+          fetchPriority="high"
+          decoding="async"
+        />
         <div className="absolute inset-0 bg-gradient-to-b from-[#050D1A]/70 via-[#050D1A]/35 to-[#050D1A]" />
         <div className="absolute inset-0 bg-gradient-to-r from-[#050D1A]/80 via-transparent to-transparent" />
       </motion.div>

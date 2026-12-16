@@ -26,6 +26,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 
 client = AsyncIOMotorClient(os.environ['MONGO_URL'])
 db = client[os.environ['DB_NAME']]
@@ -33,6 +34,13 @@ logger = logging.getLogger("vivarota")
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 JWT_ALGORITHM = "HS256"
+EXCURSIONS_CACHE_TTL_SECONDS = 30
+_excursions_cache: dict = {"expires_at": 0.0, "items": []}
+
+
+def invalidate_excursions_cache() -> None:
+    _excursions_cache["expires_at"] = 0.0
+    _excursions_cache["items"] = []
 
 INDEXES: dict[str, list[IndexModel]] = {
     "users": [IndexModel([("email", ASCENDING)], name="email", unique=True)],
@@ -286,6 +294,7 @@ async def set_order_status(order_id: str, status: str, extra: dict) -> None:
         claimed = await db.orders.update_one({"_id": order["_id"], "seats_counted": False}, {"$set": {"seats_counted": True}})
         if claimed.modified_count:
             await db.excursions.update_one({"_id": ObjectId(order["excursion_id"])}, {"$inc": {"seats_sold": order["quantity"]}})
+            invalidate_excursions_cache()
             if order.get("coupon_code"):
                 await db.coupons.update_one({"code": order["coupon_code"]}, {"$inc": {"used_count": 1}})
 
@@ -321,9 +330,16 @@ async def config():
 
 
 @api.get("/excursions")
-async def list_excursions():
+async def list_excursions(response: Response):
+    now = datetime.now(timezone.utc).timestamp()
+    response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=120"
+    if _excursions_cache["expires_at"] > now:
+        return _excursions_cache["items"]
     docs = await db.excursions.find({"active": True}).sort("date", 1).to_list(200)
-    return [excursion_out(d) for d in docs]
+    items = [excursion_out(d) for d in docs]
+    _excursions_cache["expires_at"] = now + EXCURSIONS_CACHE_TTL_SECONDS
+    _excursions_cache["items"] = items
+    return items
 
 
 @api.get("/excursions/{eid}")
@@ -591,6 +607,7 @@ async def admin_excursions(_: dict = Depends(current_admin)):
 async def admin_create_excursion(body: ExcursionIn, _: dict = Depends(current_admin)):
     exc = Excursion(**body.model_dump(), created_at=datetime.now(timezone.utc).isoformat())
     res = await db.excursions.insert_one(exc.to_mongo())
+    invalidate_excursions_cache()
     return excursion_out(await db.excursions.find_one({"_id": res.inserted_id}))
 
 
@@ -601,6 +618,7 @@ async def admin_update_excursion(eid: str, body: ExcursionIn, _: dict = Depends(
     doc = await db.excursions.find_one_and_update({"_id": ObjectId(eid)}, {"$set": body.model_dump()}, return_document=ReturnDocument.AFTER)
     if not doc:
         raise HTTPException(404, "Excursão não encontrada")
+    invalidate_excursions_cache()
     return excursion_out(doc)
 
 
@@ -609,6 +627,7 @@ async def admin_delete_excursion(eid: str, _: dict = Depends(current_admin)):
     if not ObjectId.is_valid(eid):
         raise HTTPException(404, "Excursão não encontrada")
     await db.excursions.update_one({"_id": ObjectId(eid)}, {"$set": {"archived": True, "active": False}})
+    invalidate_excursions_cache()
     return {"ok": True}
 
 
@@ -679,6 +698,8 @@ async def admin_stats(_: dict = Depends(current_admin)):
 
 
 app.include_router(api)
+
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 app.add_middleware(
     CORSMiddleware,
