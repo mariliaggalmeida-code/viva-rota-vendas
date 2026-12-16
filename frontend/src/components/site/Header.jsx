@@ -40,7 +40,7 @@ export const Header = () => {
         scrolled ? "border-b border-[#D4AF37]/15 bg-[#050D1A]/80 backdrop-blur-xl" : "border-b border-transparent"
       }`}
     >
-      <div className="mx-auto flex h-20 max-w-[1400px] items-center justify-between px-5 sm:px-10">
+      <div className="mx-auto flex h-32 max-w-[1400px] items-center justify-between px-5 sm:px-10">
         <Link to="/" data-testid="header-home-link"><Logo /></Link>
         <nav className="hidden items-center gap-9 md:flex">
           {links.map((l) => (

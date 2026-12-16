@@ -6,7 +6,7 @@ export const Logo = () => (
   <img
     src="/logo.png"
     alt="Viva Rota"
-    className="h-16 w-auto"
+    className="h-32 w-auto"
     data-testid="brand-logo"
   />
 );
