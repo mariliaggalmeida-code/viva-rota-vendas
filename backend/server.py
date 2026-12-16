@@ -6,6 +6,7 @@ load_dotenv(ROOT_DIR / '.env')
 
 import asyncio
 import base64
+import hmac
 import io
 import json
 import os
@@ -263,6 +264,10 @@ async def current_admin(request: Request) -> dict:
 class LoginIn(BaseModel):
     email: str
     password: str
+
+
+class OrderDeleteIn(BaseModel):
+    authorization_code: str = Field(min_length=1, max_length=64)
 
 
 # ---------- Payment providers ----------
@@ -679,6 +684,26 @@ async def admin_archive_coupon(cid: str, _: dict = Depends(current_admin)):
 async def admin_orders(_: dict = Depends(current_admin)):
     docs = await db.orders.find({}).sort("created_at", -1).to_list(1000)
     return [Order.from_mongo(d).model_dump() for d in docs]
+
+
+@api.delete("/admin/orders/{oid}")
+async def admin_delete_order(
+    oid: str,
+    body: OrderDeleteIn,
+    _: dict = Depends(current_admin),
+):
+    if not ObjectId.is_valid(oid):
+        raise HTTPException(404, "Pedido não encontrado")
+    expected_code = os.environ.get("ORDER_DELETE_AUTH_CODE", "").strip()
+    if not expected_code:
+        logger.error("ORDER_DELETE_AUTH_CODE is not configured")
+        raise HTTPException(503, "Exclusão indisponível: configure a senha de autorização no servidor.")
+    if not hmac.compare_digest(body.authorization_code.encode(), expected_code.encode()):
+        raise HTTPException(403, "Senha de autorização incorreta")
+    result = await db.orders.delete_one({"_id": ObjectId(oid)})
+    if result.deleted_count == 0:
+        raise HTTPException(404, "Pedido não encontrado")
+    return {"ok": True}
 
 
 @api.get("/admin/stats")

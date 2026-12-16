@@ -1,6 +1,9 @@
 import { Fragment, useState } from "react";
-import { ChevronDown, Download, MessageCircle } from "lucide-react";
-import { brl, fmtDate, fmtWhats, maskCPF } from "../../lib/api";
+import { ChevronDown, Download, Loader2, MessageCircle, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
+import { Label } from "../ui/label";
+import { api, brl, errMsg, fmtDate, fmtWhats, maskCPF } from "../../lib/api";
 
 const STATUS = {
   paid: ["Pago", "bg-emerald-500/15 text-emerald-300"],
@@ -25,10 +28,38 @@ const exportCsv = (orders) => {
   a.click();
 };
 
-export const OrdersTable = ({ orders }) => {
+export const OrdersTable = ({ orders, onOrderDeleted }) => {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [authorizationCode, setAuthorizationCode] = useState("");
+  const [deleting, setDeleting] = useState(false);
   const list = orders.filter((o) => `${o.code} ${o.excursion_title} ${(o.passengers || []).map((p) => p.name).join(" ")}`.toLowerCase().includes(q.toLowerCase()));
+
+  const closeDeleteDialog = (nextOpen) => {
+    if (nextOpen || deleting) return;
+    setDeleteTarget(null);
+    setAuthorizationCode("");
+  };
+
+  const deleteOrder = async (e) => {
+    e.preventDefault();
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await api.delete(`/admin/orders/${deleteTarget.id}`, {
+        data: { authorization_code: authorizationCode },
+      });
+      toast.success("Pedido apagado");
+      setDeleteTarget(null);
+      setAuthorizationCode("");
+      onOrderDeleted();
+    } catch (err) {
+      toast.error(errMsg(err));
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <div>
@@ -60,7 +91,19 @@ export const OrdersTable = ({ orders }) => {
                         <MessageCircle className="h-3.5 w-3.5" /> {fmtWhats(o.whatsapp)}
                       </a>
                     </td>
-                    <td className="p-4"><button onClick={() => setOpen(open === o.id ? null : o.id)} data-testid={`order-expand-${o.code}`} aria-label="Ver passageiros"><ChevronDown className={`h-4 w-4 transition-transform ${open === o.id ? "rotate-180" : ""}`} /></button></td>
+                    <td className="p-4">
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => { setDeleteTarget(o); setAuthorizationCode(""); }}
+                          data-testid={`order-delete-${o.code}`}
+                          aria-label={`Apagar pedido ${o.code}`}
+                          className="rounded-full p-2 text-rose-300 transition-colors hover:bg-rose-500/10 hover:text-rose-200"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                        <button onClick={() => setOpen(open === o.id ? null : o.id)} data-testid={`order-expand-${o.code}`} aria-label="Ver passageiros"><ChevronDown className={`h-4 w-4 transition-transform ${open === o.id ? "rotate-180" : ""}`} /></button>
+                      </div>
+                    </td>
                   </tr>
                   {open === o.id && (
                     <tr className="bg-white/[0.02]"><td colSpan={7} className="p-4">
@@ -81,6 +124,52 @@ export const OrdersTable = ({ orders }) => {
           </tbody>
         </table>
       </div>
+      <Dialog open={!!deleteTarget} onOpenChange={closeDeleteDialog}>
+        <DialogContent data-lenis-prevent className="max-w-md border-[#D4AF37]/25 bg-[#0A1628]" data-testid="order-delete-dialog">
+          <DialogHeader>
+            <DialogTitle className="font-display text-3xl text-[var(--cream)]">Apagar pedido</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-slate-300">
+            Apagar o pedido {deleteTarget?.code}? Esta ação não pode ser desfeita.
+          </p>
+          <form onSubmit={deleteOrder} className="grid gap-4">
+            <div>
+              <Label htmlFor="order-delete-code" className="font-mono text-xs uppercase tracking-[0.16em] text-slate-100">
+                Senha de autorização
+              </Label>
+              <input
+                id="order-delete-code"
+                type="password"
+                autoComplete="off"
+                value={authorizationCode}
+                onChange={(e) => setAuthorizationCode(e.target.value)}
+                data-testid="order-delete-password"
+                className="mt-2 h-12 w-full rounded-xl border border-white/30 bg-[#132644] px-4 text-base text-white outline-none focus:border-[#D4AF37] focus:ring-2 focus:ring-[#D4AF37]/30"
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => closeDeleteDialog(false)}
+                disabled={deleting}
+                className="rounded-full border border-white/20 px-5 py-3 text-sm text-slate-200 hover:bg-white/5 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={deleting || !authorizationCode}
+                data-testid="order-delete-confirm"
+                className="flex items-center gap-2 rounded-full bg-rose-500 px-5 py-3 text-sm font-semibold text-white hover:bg-rose-600 disabled:opacity-50"
+              >
+                {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                Apagar
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

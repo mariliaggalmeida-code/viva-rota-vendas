@@ -92,7 +92,7 @@ export default function Admin() {
             <TabsTrigger value="coupons" data-testid="tab-coupons">Cupons</TabsTrigger>
           </TabsList>
           <TabsContent value="coupons" className="mt-6"><CouponList coupons={coupons} excursions={excs} onChange={load} /></TabsContent>
-          <TabsContent value="orders" className="mt-6"><OrdersTable orders={orders} /></TabsContent>
+          <TabsContent value="orders" className="mt-6"><OrdersTable orders={orders} onOrderDeleted={load} /></TabsContent>
           <TabsContent value="excursions" className="mt-6">
             <button onClick={() => { setEditing(null); setFormOpen(true); }} data-testid="admin-create-excursion-button" className="mb-5 flex items-center gap-2 rounded-full bg-[#D4AF37] px-5 py-3 text-sm font-semibold text-[#050D1A] hover:bg-[#F3E5AB]">
               <Plus className="h-4 w-4" /> Nova excursão
