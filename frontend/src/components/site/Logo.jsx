@@ -9,19 +9,12 @@
   </svg>
 );
 
-export const Logo = ({ compact = false }) => (
-  <span className="flex items-center gap-3" data-testid="brand-logo">
-    <LogoMark />
-    <span className="leading-none">
-      <span className="block font-display text-2xl font-semibold tracking-tight text-[var(--cream)]">
-        Viva <em className="gold-text not-italic font-display italic">Rota</em>
-      </span>
-      {!compact && (
-        <span className="mt-1 block font-mono text-[10px] uppercase tracking-[0.28em] text-[#D4AF37]/80">
-          Viagens, Destinos & Experiências
-        </span>
-      )}
-    </span>
-  </span>
+export const Logo = () => (
+  <img
+    src="/logo.png"
+    alt="Viva Rota"
+    className="h-10 w-auto"
+    data-testid="brand-logo"
+  />
 );
 
