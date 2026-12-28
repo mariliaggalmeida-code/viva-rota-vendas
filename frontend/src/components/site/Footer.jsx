@@ -1,12 +1,14 @@
 ﻿import { useState } from "react";
 import { Link } from "react-router-dom";
 import { MessageCircle, Lock, X, ArrowUpRight } from "lucide-react";
-import { LogoMark } from "./Logo";
+import { CadasturLogo, LogoMark } from "./Logo";
+import { LegalModal } from "./Legal";
 
 const WHATSAPP_URL = `https://wa.me/5519982148704?text=${encodeURIComponent("Olá! Vim pelo site da Viva Rota e gostaria de mais informações.")}`;
 
 export const Footer = () => {
   const [openContact, setOpenContact] = useState(false);
+  const [legal, setLegal] = useState(null);
 
   return (
     <>
@@ -15,8 +17,12 @@ export const Footer = () => {
           <div className="grid gap-12 md:grid-cols-3">
             <div>
               <LogoMark className="h-14 w-14" />
+              <CadasturLogo className="mt-5 h-16 w-auto max-w-full object-contain" />
               <p className="mt-6 max-w-xs text-sm leading-relaxed text-slate-400">
                 Viva Rota · Viagens, Destinos &amp; Experiências.
+              </p>
+              <p className="mt-4 max-w-md text-xs leading-6 text-slate-400">
+                Viva Rota Viagens Destinos e Experiências | 70.891.629 MARILIA GABRIELA DE ALMEIDA GOMES | CNPJ e Cadastur: 70.891.629/0001-54 | Rua Fidelcino da Silva Lesse, 109 - Parque Residencial São Clemente, Monte Mor/SP - CEP 13197-232 | Contato: (19) 98214-8704 | vivarotaviagens.sac@gmail.com
               </p>
             </div>
 
@@ -43,6 +49,10 @@ export const Footer = () => {
                 <Lock className="h-4 w-4 text-[#D4AF37]" />
                 Área da agência
               </Link>
+              <div className="mt-6 flex flex-col gap-3">
+                <button type="button" onClick={() => setLegal("terms")} className="text-left normal-case tracking-normal text-slate-300 hover:text-[#D4AF37]">Termos de Uso</button>
+                <button type="button" onClick={() => setLegal("privacy")} className="text-left normal-case tracking-normal text-slate-300 hover:text-[#D4AF37]">Política de Privacidade (LGPD)</button>
+              </div>
             </div>
           </div>
 
@@ -87,6 +97,7 @@ export const Footer = () => {
           </div>
         </div>
       )}
+      {legal && <LegalModal type={legal} onClose={() => setLegal(null)} />}
     </>
   );
 };

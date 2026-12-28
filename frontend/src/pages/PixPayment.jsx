@@ -30,8 +30,20 @@ export default function PixPayment() {
   const load = useCallback(() => api.get(`/orders/${id}/status`).then((r) => setOrder(r.data)).catch(() => {}), [id]);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const orderNsu = params.get("order_nsu");
+    const transactionNsu = params.get("transaction_nsu");
+    const slug = params.get("slug") || params.get("invoice_slug");
+    if (orderNsu === id && transactionNsu && slug) {
+      api.post(`/orders/${id}/confirm-return`, {
+        order_nsu: orderNsu,
+        transaction_nsu: transactionNsu,
+        slug,
+      }).then((r) => setOrder(r.data)).catch(() => load());
+      return;
+    }
     load();
-  }, [load]);
+  }, [id, load]);
 
   useEffect(() => {
     if (!order || order.status !== "pending") return undefined;

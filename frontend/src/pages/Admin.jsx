@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { LogOut, Pencil, Plus, Archive, TriangleAlert } from "lucide-react";
+import { LogOut, Pencil, Plus, Minus, Archive, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Logo } from "../components/site/Logo";
@@ -25,6 +25,7 @@ export default function Admin() {
   const [coupons, setCoupons] = useState([]);
   const [editing, setEditing] = useState(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [seatsDrafts, setSeatsDrafts] = useState({});
 
   const load = useCallback(async () => {
     try {
@@ -58,6 +59,16 @@ export default function Admin() {
       await api.delete(`/admin/excursions/${e.id}`);
       toast.success("Excursão arquivada");
       load();
+    } catch (err) {
+      toast.error(errMsg(err));
+    }
+  };
+
+  const updateSeats = async (e, payload) => {
+    try {
+      await api.patch(`/admin/excursions/${e.id}/seats`, payload);
+      toast.success("Vagas atualizadas");
+      await load();
     } catch (err) {
       toast.error(errMsg(err));
     }
@@ -104,6 +115,28 @@ export default function Admin() {
                   <div className="flex-1">
                     <p className="font-display text-2xl text-[var(--cream)]">{e.title} {!e.active && <span className="ml-2 font-mono text-[10px] uppercase text-slate-400">oculta</span>}</p>
                     <p className="text-sm text-slate-300">{fmtDate(e.date)} · {brl(e.price)} · {e.seats_sold}/{e.total_seats} vendidas · {e.seats_left} livres</p>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <button type="button" onClick={() => updateSeats(e, { delta: -1 })} disabled={e.seats_left <= 0} className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 text-slate-200 hover:border-[#D4AF37] disabled:opacity-40" title="Diminuir uma vaga"><Minus className="h-4 w-4" /></button>
+                      <button type="button" onClick={() => updateSeats(e, { delta: 1 })} disabled={e.seats_left >= e.total_seats} className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 text-slate-200 hover:border-[#D4AF37] disabled:opacity-40" title="Adicionar uma vaga"><Plus className="h-4 w-4" /></button>
+                      <input
+                        type="number"
+                        min="0"
+                        max={e.total_seats}
+                        value={seatsDrafts[e.id] ?? e.seats_left}
+                        onChange={(event) => setSeatsDrafts((current) => ({ ...current, [e.id]: event.target.value }))}
+                        className="h-9 w-20 rounded-lg border border-white/15 bg-[#050D1A] px-2 text-center text-sm text-white"
+                        aria-label={`Vagas disponíveis de ${e.title}`}
+                        data-testid={`admin-seats-input-${e.id}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => updateSeats(e, { seats_left: Math.max(0, Number(seatsDrafts[e.id] ?? e.seats_left)) })}
+                        className="h-9 rounded-full border border-[#D4AF37]/50 px-3 text-xs text-[#D4AF37] hover:bg-[#D4AF37]/10"
+                        data-testid={`admin-seats-save-${e.id}`}
+                      >
+                        Definir vagas
+                      </button>
+                    </div>
                   </div>
                   <div className="flex gap-2">
                     <button onClick={() => { setEditing(e); setFormOpen(true); }} data-testid={`admin-edit-${e.id}`} className="flex items-center gap-1.5 rounded-full border border-white/15 px-4 py-2 text-sm hover:border-[#D4AF37]"><Pencil className="h-3.5 w-3.5" /> Editar</button>

@@ -3,6 +3,7 @@ import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
 import { Toaster } from "sonner";
 import { SmoothScroll } from "./components/site/SmoothScroll";
+import { CookieBanner } from "./components/site/Legal";
 const Home = lazy(() => import("./pages/Home"));
 const Excursion = lazy(() => import("./pages/Excursion"));
 const Checkout = lazy(() => import("./pages/Checkout"));
@@ -18,6 +19,7 @@ function App() {
       <SmoothScroll />
       <div className="grain" aria-hidden="true" />
       <Toaster theme="dark" position="top-center" toastOptions={{ style: { background: "#0A1628", border: "1px solid rgba(212,175,55,.3)", color: "#F3EAD3" } }} />
+      <CookieBanner />
       <Suspense fallback={null}>
         <Routes>
           <Route path="/" element={<Home />} />

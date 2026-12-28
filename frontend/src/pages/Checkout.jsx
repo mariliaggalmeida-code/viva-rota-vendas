@@ -6,6 +6,7 @@ import { Header } from "../components/site/Header";
 import { Field } from "../components/site/Field";
 import { Reveal, Eyebrow } from "../components/site/Motion";
 import { api, brl, errMsg, fmtDate, maskCPF, maskPhone, validCPF, validEmail, validPhone } from "../lib/api";
+import { LEGAL_VERSION, LegalModal } from "../components/site/Legal";
 
 const empty = () => ({ name: "", cpf: "", phone: "", email: "" });
 
@@ -74,6 +75,8 @@ export default function Checkout() {
   const [coupon, setCoupon] = useState(null);
   const [errs, setErrs] = useState({});
   const [sending, setSending] = useState(false);
+  const [legalAccepted, setLegalAccepted] = useState(false);
+  const [legalModal, setLegalModal] = useState(null);
 
   useEffect(() => { api.get(`/excursions/${id}`).then((r) => setExc(r.data)).catch(() => navigate("/")); }, [id, navigate]);
   useEffect(() => { setPax((cur) => (cur.length === qty ? cur : Array.from({ length: qty }, (_, i) => cur[i] || empty()))); }, [qty]);
@@ -89,10 +92,24 @@ export default function Checkout() {
     const v = validate(whatsapp, pax);
     setErrs(v);
     if (Object.keys(v).length) { toast.error("Confira os campos destacados"); return; }
+    if (!legalAccepted) {
+      toast.error("É necessário aceitar os Termos de Uso e a Política de Privacidade");
+      return;
+    }
     setSending(true);
     try {
-      const { data } = await api.post("/orders", { excursion_id: id, quantity: qty, whatsapp, passengers: pax, coupon: coupon?.code || null });
-      if (data.redirect_url && /^https?:\/\//.test(data.redirect_url)) window.location.href = data.redirect_url;
+      const legalAcceptedAt = new Date().toISOString();
+      const { data } = await api.post("/orders", {
+        excursion_id: id,
+        quantity: qty,
+        whatsapp,
+        passengers: pax,
+        coupon: coupon?.code || null,
+        legal_acceptance: true,
+        legal_version: LEGAL_VERSION,
+        legal_accepted_at: legalAcceptedAt,
+      });
+      if (data.redirect_url && /^https:\/\//.test(data.redirect_url)) window.location.href = data.redirect_url;
       else navigate(`/pagamento/pix/${data.order_id}`);
     } catch (err) { toast.error(errMsg(err)); setSending(false); }
   };
@@ -150,18 +167,34 @@ export default function Checkout() {
               {discount > 0 && <div className="flex justify-between text-emerald-300"><span>Desconto ({coupon.code})</span><span>− {brl(discount)}</span></div>}
             </div>
             <CouponBox excId={id} qty={qty} coupon={coupon} setCoupon={setCoupon} initialCode={sp.get("cupom") || ""} />
+            <label className="mt-5 flex items-start gap-3 rounded-2xl border border-white/15 p-4 text-xs leading-relaxed text-slate-300">
+              <input
+                type="checkbox"
+                checked={legalAccepted}
+                onChange={(event) => setLegalAccepted(event.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-[#D4AF37]"
+                data-testid="checkout-legal-checkbox"
+              />
+              <span>
+                Li e aceito integralmente os{" "}
+                <button type="button" onClick={() => setLegalModal("terms")} className="text-[#D4AF37] underline">Termos de Uso e Contrato de Prestação de Serviços Turísticos</button>{" "}
+                e a{" "}
+                <button type="button" onClick={() => setLegalModal("privacy")} className="text-[#D4AF37] underline">Política de Privacidade (LGPD)</button>.
+              </span>
+            </label>
             <div className="mt-4 flex items-end justify-between border-t border-white/10 pt-4">
               <span className="font-mono text-xs uppercase tracking-[0.2em] text-slate-400">Total</span>
 
               <span className="font-display text-4xl text-[#D4AF37]">{brl(total)}</span>
             </div>
-            <button type="submit" disabled={sending} className="mt-6 flex w-full items-center justify-center gap-2 rounded-full bg-[#D4AF37] py-4 font-semibold text-[#050D1A] transition-colors hover:bg-[#F3E5AB] disabled:opacity-60">
+            <button type="submit" disabled={sending || !legalAccepted} className="mt-6 flex w-full items-center justify-center gap-2 rounded-full bg-[#D4AF37] py-4 font-semibold text-[#050D1A] transition-colors hover:bg-[#F3E5AB] disabled:cursor-not-allowed disabled:opacity-60">
               {sending && <Loader2 className="h-4 w-4 animate-spin" />} Ir para pagamento
             </button>
             <p className="mt-4 flex items-center justify-center gap-2 text-xs text-slate-400"><ShieldCheck className="h-4 w-4 text-[#D4AF37]" /> Pagamento seguro via InfinitePay</p>
           </div>
         </aside>
       </form>
+      {legalModal && <LegalModal type={legalModal} onClose={() => setLegalModal(null)} />}
     </main>
   );
 }
