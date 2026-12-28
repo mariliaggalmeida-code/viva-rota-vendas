@@ -241,7 +241,10 @@ def hash_password(p: str) -> str:
 
 
 def verify_password(p: str, h: str) -> bool:
-    return bcrypt.checkpw(p.encode(), h.encode())
+    try:
+        return bcrypt.checkpw(p.encode(), h.encode())
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 def create_token(user_id: str, email: str) -> str:
@@ -822,9 +825,9 @@ app.include_router(api)
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
 cors_origins = [
-    origin.strip()
+    origin.strip().rstrip("/")
     for origin in os.environ.get("CORS_ORIGINS", os.environ.get("FRONTEND_URL", "")).split(",")
-    if origin.strip()
+    if origin.strip().rstrip("/")
 ]
 if not cors_origins:
     cors_origins = ["http://localhost:3000"]
@@ -873,16 +876,26 @@ SEED = [
 
 
 async def seed():
-    email = os.environ["ADMIN_EMAIL"].lower()
+    email = os.environ["ADMIN_EMAIL"].strip().lower()
     configured_password = os.environ["ADMIN_PASSWORD"]
+    if not email or not configured_password:
+        raise RuntimeError("ADMIN_EMAIL e ADMIN_PASSWORD devem estar configurados.")
+
     existing = await db.users.find_one({"email": email})
+    if not existing:
+        existing = await db.users.find_one({
+            "email": {"$regex": rf"^\s*{re.escape(email)}\s*$", "$options": "i"}
+        })
     if not existing:
         await db.users.insert_one({"email": email, "password_hash": hash_password(configured_password),
                                    "name": "Admin", "role": "admin", "created_at": datetime.now(timezone.utc).isoformat()})
-    elif not verify_password(configured_password, existing.get("password_hash", "")):
+    else:
+        updates = {"email": email, "role": "admin"}
+        if not verify_password(configured_password, existing.get("password_hash", "")):
+            updates["password_hash"] = hash_password(configured_password)
         await db.users.update_one(
             {"_id": existing["_id"]},
-            {"$set": {"password_hash": hash_password(configured_password), "role": "admin"}},
+            {"$set": updates},
         )
     if False:
         now = datetime.now(timezone.utc).isoformat()
