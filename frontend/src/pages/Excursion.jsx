@@ -9,8 +9,8 @@ import { api, brl, fmtDate } from "../lib/api";
 
 const Spec = ({ icon: Icon, label, value, testid }) => (
   <div className="border-t border-[#D4AF37]/20 pt-4" data-testid={testid}>
-    <p className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.2em] text-slate-400"><Icon className="h-3.5 w-3.5 text-[#D4AF37]" />{label}</p>
-    <p className="mt-2 font-display text-2xl text-[var(--cream)]">{value || "—"}</p>
+    <p className="flex items-center gap-2 font-mono text-xs uppercase tracking-[0.2em] text-slate-400 sm:text-sm"><Icon className="h-4 w-4 text-[#D4AF37]" />{label}</p>
+    <p className="mt-2 font-display text-3xl text-[var(--cream)] sm:text-4xl">{value || "—"}</p>
   </div>
 );
 
@@ -89,7 +89,7 @@ export default function Excursion() {
           <Link to="/" data-testid="excursion-back-link" className="mb-auto mt-28 flex w-fit items-center gap-2 font-mono text-xs uppercase tracking-[0.2em] text-slate-200 transition-colors hover:text-[#D4AF37]">
             <ArrowLeft className="h-4 w-4" /> Todas as excursões
           </Link>
-          <Eyebrow>{exc.destination}</Eyebrow>
+          {exc.destination !== exc.title && <Eyebrow>{exc.destination}</Eyebrow>}
           <MaskLines lines={[exc.title]} className="mt-4 font-display text-6xl font-medium leading-[0.9] text-[var(--cream)] sm:text-7xl lg:text-[7.5rem]" />
           {exc.tagline && <p className="mt-5 max-w-xl text-lg text-slate-200">{exc.tagline}</p>}
         </div>

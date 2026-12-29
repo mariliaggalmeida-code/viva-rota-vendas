@@ -8,16 +8,17 @@ import { Label } from "../ui/label";
 import { Field } from "../site/Field";
 import { api, errMsg } from "../../lib/api";
 
-const blank = { title: "", destination: "", tagline: "", description: "", image: "", date: "", boarding_time: "", meeting_point: "", duration: "", price: "", total_seats: "", includes: [], itinerary: [], active: true };
+const blank = { title: "", tagline: "", description: "", image: "", date: "", boarding_time: "", meeting_point: "", duration: "", price: "", total_seats: "", includes: [], itinerary: [], active: true };
 
 const toForm = (e) => ({
   ...blank, ...e,
+  title: e?.destination || e?.title || "",
   includesText: (e?.includes || []).join("\n"),
   itineraryText: (e?.itinerary || []).map((s) => `${s.time} - ${s.title}`).join("\n"),
 });
 
 const fromForm = (f) => ({
-  title: f.title, destination: f.destination, tagline: f.tagline, description: f.description, image: f.image,
+  title: f.title, destination: f.title, tagline: f.tagline, description: f.description, image: f.image,
   date: f.date, boarding_time: f.boarding_time, meeting_point: f.meeting_point, duration: f.duration,
   price: Number(String(f.price).replace(",", ".")), total_seats: Number(f.total_seats), active: f.active,
   includes: f.includesText.split("\n").map((s) => s.trim()).filter(Boolean),
@@ -60,8 +61,7 @@ export const ExcursionForm = ({ open, onOpenChange, initial, onSaved }) => {
       <DialogContent data-lenis-prevent className="max-h-[90vh] max-w-2xl overflow-y-auto border-[#D4AF37]/25 bg-[#0A1628]" data-testid="excursion-form-dialog">
         <DialogHeader><DialogTitle className="font-display text-3xl text-[var(--cream)]">{initial?.id ? "Editar excursão" : "Nova excursão"}</DialogTitle></DialogHeader>
         <form onSubmit={save} className="grid gap-4 sm:grid-cols-2">
-          <Field label="Título" testid="form-title" value={f.title} onChange={set("title")} required />
-          <Field label="Destino" testid="form-destination" value={f.destination} onChange={set("destination")} required />
+          <Field label="Destino" testid="form-destination" value={f.title} onChange={set("title")} required />
           <Field className="sm:col-span-2" label="Frase curta" testid="form-tagline" value={f.tagline} onChange={set("tagline")} />
           <Field className="sm:col-span-2" label="URL da foto" testid="form-image" value={f.image} onChange={set("image")} placeholder="https://..." />
           <Field label="Data de saída" type="date" testid="form-date" value={f.date} onChange={set("date")} required />

@@ -41,7 +41,7 @@ export const ExcursionCard = ({ exc, variant = "small", index = 0 }) => {
           </span>
         </div>
         <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.25em] text-[#D4AF37]">{exc.destination}</p>
+          {exc.destination !== exc.title && <p className="font-mono text-[11px] uppercase tracking-[0.25em] text-[#D4AF37]">{exc.destination}</p>}
           <h3 className={`mt-3 font-display font-medium leading-[0.95] text-[var(--cream)] ${big ? "text-5xl sm:text-6xl lg:text-7xl" : "text-4xl"}`}>
             {exc.title}
           </h3>
