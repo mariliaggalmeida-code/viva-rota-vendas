@@ -22,28 +22,41 @@ const useCountdown = (iso) => {
 
 export default function PixPayment() {
   const { id } = useParams();
+  const params = new URLSearchParams(window.location.search);
+  const orderId = id || params.get("order_nsu");
+  const returnOrderNsu = params.get("order_nsu");
+  const transactionNsu = params.get("transaction_nsu");
+  const slug = params.get("slug") || params.get("invoice_slug");
+  const captureMethod = params.get("capture_method");
+  let receiptUrl = null;
+  try {
+    const parsedReceiptUrl = new URL(params.get("receipt_url"));
+    if (parsedReceiptUrl.protocol === "https:") receiptUrl = parsedReceiptUrl.href;
+  } catch {
+    receiptUrl = null;
+  }
   const [order, setOrder] = useState(null);
   const [simulating, setSimulating] = useState(false);
   const { left, label } = useCountdown(order?.pix_expires_at);
   const hasExternalCheckout = Boolean(order?.pix_ticket_url);
 
-  const load = useCallback(() => api.get(`/orders/${id}/status`).then((r) => setOrder(r.data)).catch(() => {}), [id]);
+  const load = useCallback(() => {
+    if (!orderId) return Promise.resolve();
+    return api.get(`/orders/${orderId}/status`).then((r) => setOrder(r.data)).catch(() => {});
+  }, [orderId]);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const orderNsu = params.get("order_nsu");
-    const transactionNsu = params.get("transaction_nsu");
-    const slug = params.get("slug") || params.get("invoice_slug");
-    if (orderNsu === id && transactionNsu && slug) {
-      api.post(`/orders/${id}/confirm-return`, {
-        order_nsu: orderNsu,
+    if (!orderId) return;
+    if (returnOrderNsu === orderId && transactionNsu && slug) {
+      api.post(`/orders/${orderId}/confirm-return`, {
+        order_nsu: returnOrderNsu,
         transaction_nsu: transactionNsu,
         slug,
       }).then((r) => setOrder(r.data)).catch(() => load());
       return;
     }
     load();
-  }, [id, load]);
+  }, [orderId, returnOrderNsu, transactionNsu, slug, load]);
 
   useEffect(() => {
     if (!order || order.status !== "pending") return undefined;
@@ -63,7 +76,7 @@ export default function PixPayment() {
   const simulate = async () => {
     setSimulating(true);
     try {
-      const { data } = await api.post(`/orders/${id}/demo-pay`);
+      const { data } = await api.post(`/orders/${orderId}/demo-pay`);
       setOrder(data);
     } catch (e) {
       toast.error(errMsg(e));
@@ -75,7 +88,27 @@ export default function PixPayment() {
     <main className="min-h-screen px-5 pb-24 pt-32 sm:px-10" data-testid="pix-page">
       <Header />
       {!order && <p className="text-center font-mono text-sm text-slate-400">Carregando…</p>}
-      {order?.status === "paid" && <Confirmed order={order} />}
+      {order?.status === "paid" && (
+        <div className="mx-auto max-w-xl space-y-4">
+          <Confirmed order={order} />
+          {(order.payment_method || captureMethod) && (
+            <p className="text-center text-sm text-slate-400" data-testid="payment-capture-method">
+              Forma de pagamento: {order.payment_method || captureMethod}
+            </p>
+          )}
+          {receiptUrl && (
+            <a
+              href={receiptUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block rounded-full border border-white/20 py-3 text-center text-[var(--cream)] transition-colors hover:border-[#D4AF37]"
+              data-testid="payment-receipt-link"
+            >
+              Ver comprovante
+            </a>
+          )}
+        </div>
+      )}
       {order && ["rejected", "cancelled", "error"].includes(order.status) && (
         <p className="text-center font-display text-4xl text-[var(--cream)]" data-testid="pix-failed">Pagamento não concluído. Tente novamente.</p>
       )}

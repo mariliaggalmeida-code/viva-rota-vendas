@@ -345,6 +345,34 @@ def configured_frontend_url() -> str:
     return front
 
 
+def frontend_origin_for_request(request: Request) -> str:
+    origin = request.headers.get("origin", "").strip().rstrip("/")
+    if not origin:
+        origin = configured_frontend_url()
+    try:
+        parsed = urlsplit(origin)
+        hostname = parsed.hostname
+        parsed.port
+    except ValueError as exc:
+        raise HTTPException(400, "Origem do site inválida para retorno do pagamento.") from exc
+    local_http = parsed.scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or not (parsed.scheme == "https" or local_http)
+        or hostname == "vercel.com"
+        or (hostname and hostname.endswith(".vercel.com"))
+    ):
+        raise HTTPException(400, "Use a origem pública do site como destino do pagamento.")
+    if origin not in cors_origins and not re.fullmatch(vercel_preview_origin_regex, origin):
+        raise HTTPException(400, "Origem do site não autorizada para retorno do pagamento.")
+    return origin
+
+
 def payment_configuration_status() -> dict:
     required = {
         "PAYMENT_API_KEY": payment_api_key(),
@@ -474,7 +502,7 @@ async def get_excursion(eid: str):
 
 
 @api.post("/orders")
-async def create_order(body: OrderIn):
+async def create_order(body: OrderIn, request: Request):
     if not body.legal_acceptance or body.legal_version != "2026-12" or not body.legal_accepted_at:
         raise HTTPException(400, "Aceite obrigatório dos Termos de Uso e da Política de Privacidade.")
     try:
@@ -482,7 +510,7 @@ async def create_order(body: OrderIn):
     except ValueError as exc:
         raise HTTPException(400, "Data e hora do aceite jurídico inválidas.") from exc
     require_payment_configuration()
-    front = configured_frontend_url()
+    front = frontend_origin_for_request(request)
     if len(body.passengers) != body.quantity:
         raise HTTPException(400, "Informe os dados de todos os passageiros")
     if not ObjectId.is_valid(body.excursion_id):
@@ -618,7 +646,7 @@ async def create_payment_checkout(oid: str, order: Order, buyer: Passenger, fron
             "phone_number": "+55" + buyer_phone,
         },
     }
-    payload["redirect_url"] = f"{front}/pagamento/pix/{oid}"
+    payload["redirect_url"] = f"{front}/?order_nsu={oid}"
     payload["webhook_url"] = webhook_url
     try:
         status_code, body_text = await asyncio.to_thread(_call_payment_api, payload, headers, endpoint)

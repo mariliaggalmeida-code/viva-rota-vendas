@@ -1,6 +1,6 @@
 import "@/App.css";
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Navigate, Routes, Route, useSearchParams } from "react-router-dom";
 import { Toaster } from "sonner";
 import { SmoothScroll } from "./components/site/SmoothScroll";
 import { CookieBanner } from "./components/site/Legal";
@@ -13,6 +13,11 @@ const Admin = lazy(() => import("./pages/Admin"));
 
 const Protected = ({ children }) => (localStorage.getItem("vr_token") ? children : <Navigate to="/admin" replace />);
 
+function PublicHome() {
+  const [searchParams] = useSearchParams();
+  return searchParams.get("order_nsu") ? <PixPayment /> : <Home />;
+}
+
 function App() {
   return (
     <BrowserRouter>
@@ -22,7 +27,7 @@ function App() {
       <CookieBanner />
       <Suspense fallback={null}>
         <Routes>
-          <Route path="/" element={<Home />} />
+          <Route path="/" element={<PublicHome />} />
           <Route path="/excursao/:id" element={<Excursion />} />
           <Route path="/checkout/:id" element={<Checkout />} />
           <Route path="/pagamento/pix/:id" element={<PixPayment />} />
