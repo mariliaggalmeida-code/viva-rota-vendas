@@ -677,6 +677,12 @@ async def admin_excursions(_: dict = Depends(current_admin)):
     return [excursion_out(d) for d in docs]
 
 
+@api.get("/admin/excursions/archived")
+async def admin_archived_excursions(_: dict = Depends(current_admin)):
+    docs = await db.excursions.find({"archived": True}).sort("date", 1).to_list(500)
+    return [excursion_out(d) for d in docs]
+
+
 @api.post("/admin/excursions")
 async def admin_create_excursion(body: ExcursionIn, _: dict = Depends(current_admin)):
     exc = Excursion(**body.model_dump(), created_at=datetime.now(timezone.utc).isoformat())
@@ -729,7 +735,54 @@ async def admin_update_seats(eid: str, body: SeatUpdateIn, _: dict = Depends(cur
 async def admin_delete_excursion(eid: str, _: dict = Depends(current_admin)):
     if not ObjectId.is_valid(eid):
         raise HTTPException(404, "Excursão não encontrada")
-    await db.excursions.update_one({"_id": ObjectId(eid)}, {"$set": {"archived": True, "active": False}})
+    excursion_id = ObjectId(eid)
+    excursion = await db.excursions.find_one({"_id": excursion_id})
+    if not excursion:
+        raise HTTPException(404, "Excursão não encontrada")
+    await db.excursions.update_one(
+        {"_id": excursion_id},
+        {"$set": {
+            "archived": True,
+            "archived_active": excursion.get("active", True),
+            "active": False,
+        }},
+    )
+    invalidate_excursions_cache()
+    return {"ok": True}
+
+
+@api.patch("/admin/excursions/{eid}/restore")
+async def admin_restore_excursion(eid: str, _: dict = Depends(current_admin)):
+    if not ObjectId.is_valid(eid):
+        raise HTTPException(404, "Excursão não encontrada")
+    excursion_id = ObjectId(eid)
+    excursion = await db.excursions.find_one({"_id": excursion_id, "archived": True})
+    if not excursion:
+        raise HTTPException(404, "Excursão arquivada não encontrada")
+    restored = await db.excursions.find_one_and_update(
+        {"_id": excursion_id, "archived": True},
+        {
+            "$set": {
+                "archived": False,
+                "active": excursion.get("archived_active", True),
+            },
+            "$unset": {"archived_active": ""},
+        },
+        return_document=ReturnDocument.AFTER,
+    )
+    if not restored:
+        raise HTTPException(404, "Excursão arquivada não encontrada")
+    invalidate_excursions_cache()
+    return excursion_out(restored)
+
+
+@api.delete("/admin/excursions/{eid}/permanent")
+async def admin_permanently_delete_excursion(eid: str, _: dict = Depends(current_admin)):
+    if not ObjectId.is_valid(eid):
+        raise HTTPException(404, "Excursão não encontrada")
+    result = await db.excursions.delete_one({"_id": ObjectId(eid), "archived": True})
+    if result.deleted_count == 0:
+        raise HTTPException(404, "Excursão arquivada não encontrada")
     invalidate_excursions_cache()
     return {"ok": True}
 

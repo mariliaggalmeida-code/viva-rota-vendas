@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { LogOut, Pencil, Plus, Minus, Archive, TriangleAlert } from "lucide-react";
+import { LogOut, Pencil, Plus, Minus, Archive, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Logo } from "../components/site/Logo";
@@ -21,6 +21,7 @@ export default function Admin() {
   const [ok, setOk] = useState(false);
   const [stats, setStats] = useState(null);
   const [excs, setExcs] = useState([]);
+  const [archivedExcs, setArchivedExcs] = useState([]);
   const [orders, setOrders] = useState([]);
   const [coupons, setCoupons] = useState([]);
   const [editing, setEditing] = useState(null);
@@ -29,9 +30,16 @@ export default function Admin() {
 
   const load = useCallback(async () => {
     try {
-      const [s, e, o, c] = await Promise.all([api.get("/admin/stats"), api.get("/admin/excursions"), api.get("/admin/orders"), api.get("/admin/coupons")]);
+      const [s, e, a, o, c] = await Promise.all([
+        api.get("/admin/stats"),
+        api.get("/admin/excursions"),
+        api.get("/admin/excursions/archived"),
+        api.get("/admin/orders"),
+        api.get("/admin/coupons"),
+      ]);
       setStats(s.data);
       setExcs(Array.isArray(e.data) ? e.data : []);
+      setArchivedExcs(Array.isArray(a.data) ? a.data : []);
       setOrders(Array.isArray(o.data) ? o.data : []);
       setCoupons(Array.isArray(c.data) ? c.data : []);
       setOk(true);
@@ -59,6 +67,27 @@ export default function Admin() {
       await api.delete(`/admin/excursions/${e.id}`);
       toast.success("Excursão arquivada");
       load();
+    } catch (err) {
+      toast.error(errMsg(err));
+    }
+  };
+
+  const restore = async (e) => {
+    try {
+      await api.patch(`/admin/excursions/${e.id}/restore`);
+      toast.success("Excursão restaurada");
+      await load();
+    } catch (err) {
+      toast.error(errMsg(err));
+    }
+  };
+
+  const permanentlyDelete = async (e) => {
+    if (!window.confirm(`Excluir permanentemente "${e.title}"? Esta ação não pode ser desfeita.`)) return;
+    try {
+      await api.delete(`/admin/excursions/${e.id}/permanent`);
+      toast.success("Excursão excluída permanentemente");
+      await load();
     } catch (err) {
       toast.error(errMsg(err));
     }
@@ -100,6 +129,7 @@ export default function Admin() {
           <TabsList className="bg-[#0A1628]">
             <TabsTrigger value="orders" data-testid="tab-orders">Pedidos</TabsTrigger>
             <TabsTrigger value="excursions" data-testid="tab-excursions">Excursões</TabsTrigger>
+            <TabsTrigger value="archived-excursions" data-testid="tab-archived-excursions">Arquivadas ({archivedExcs.length})</TabsTrigger>
             <TabsTrigger value="coupons" data-testid="tab-coupons">Cupons</TabsTrigger>
           </TabsList>
           <TabsContent value="coupons" className="mt-6"><CouponList coupons={coupons} excursions={excs} onChange={load} /></TabsContent>
@@ -145,6 +175,43 @@ export default function Admin() {
                 </div>
               ))}
             </div>
+          </TabsContent>
+          <TabsContent value="archived-excursions" className="mt-6">
+            {archivedExcs.length === 0 ? (
+              <p className="rounded-2xl border border-white/10 bg-[#0A1628] p-6 text-sm text-slate-400" data-testid="admin-archived-empty">
+                Não há excursões arquivadas.
+              </p>
+            ) : (
+              <div className="grid gap-3">
+                {archivedExcs.map((e) => (
+                  <div key={e.id} className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-[#0A1628] p-4 sm:flex-row sm:items-center" data-testid={`admin-archived-excursion-${e.id}`}>
+                    <img src={e.image} alt="" className="h-20 w-full rounded-xl object-cover sm:w-32" />
+                    <div className="flex-1">
+                      <p className="font-display text-2xl text-[var(--cream)]">{e.title}</p>
+                      <p className="text-sm text-slate-300">{fmtDate(e.date)} · {brl(e.price)} · {e.seats_sold}/{e.total_seats} vendidas · {e.seats_left} livres</p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => restore(e)}
+                        data-testid={`admin-restore-excursion-${e.id}`}
+                        className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 px-4 py-2 text-sm text-emerald-200 hover:bg-emerald-400/10"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" /> Restaurar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => permanentlyDelete(e)}
+                        data-testid={`admin-delete-excursion-permanently-${e.id}`}
+                        className="flex items-center gap-1.5 rounded-full border border-rose-400/40 px-4 py-2 text-sm text-rose-300 hover:bg-rose-400/10"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Excluir permanentemente
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </TabsContent>
         </Tabs>
       </div>
