@@ -291,7 +291,7 @@ def payment_api_key() -> str:
 
 
 def payment_account_handle() -> str:
-    return os.environ.get("PAYMENT_ACCOUNT_HANDLE", "").strip()
+    return os.environ.get("PAYMENT_ACCOUNT_HANDLE", "").strip().lstrip("$").strip()
 
 
 def payment_api_auth_headers() -> dict:
@@ -610,6 +610,7 @@ async def create_payment_checkout(oid: str, order: Order, buyer: Passenger, fron
         buyer_phone = buyer_phone[2:]
     payload = {
         "items": [{"quantity": 1, "price": cents, "description": f"{order.excursion_title} ({order.quantity}x)"}],
+        "handle": payment_account_handle(),
         "order_nsu": oid,
         "customer": {
             "name": buyer.name,
