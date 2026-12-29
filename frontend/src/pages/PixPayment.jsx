@@ -25,7 +25,7 @@ export default function PixPayment() {
   const [order, setOrder] = useState(null);
   const [simulating, setSimulating] = useState(false);
   const { left, label } = useCountdown(order?.pix_expires_at);
-  const isInfinitePay = order?.mode === "infinitepay" || order?.payment_method === "infinitepay";
+  const hasExternalCheckout = Boolean(order?.pix_ticket_url);
 
   const load = useCallback(() => api.get(`/orders/${id}/status`).then((r) => setOrder(r.data)).catch(() => {}), [id]);
 
@@ -84,11 +84,11 @@ export default function PixPayment() {
           <div>
             <Eyebrow>Pedido {order.code}</Eyebrow>
             <h1 className="mt-4 font-display text-5xl leading-[0.95] text-[var(--cream)] sm:text-6xl">
-              {isInfinitePay ? <>Confirme seu <em className="gold-text">pagamento</em></> : <>Pague com <em className="gold-text">Pix</em></>}
+              {hasExternalCheckout ? <>Confirme seu <em className="gold-text">pagamento</em></> : <>Pague com <em className="gold-text">Pix</em></>}
             </h1>
             <p className="mt-5 text-base text-slate-300">
-              {isInfinitePay
-                ? "Estamos aguardando a confirmação da InfinitePay. Esta página será atualizada automaticamente."
+              {hasExternalCheckout
+                ? "Estamos aguardando a confirmação do pagamento. Esta página será atualizada automaticamente."
                 : "Abra o app do seu banco, escolha Pix > Ler QR code, ou copie o código abaixo. A confirmação aparece aqui automaticamente."}
             </p>
             <div className="mt-8 grid grid-cols-2 gap-6 border-t border-white/10 pt-6">
@@ -96,7 +96,7 @@ export default function PixPayment() {
                 <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-slate-400">Valor</p>
                 <p className="mt-1 font-display text-4xl text-[#D4AF37]" data-testid="pix-amount">{brl(order.amount)}</p>
               </div>
-              {!isInfinitePay && <div>
+              {!hasExternalCheckout && <div>
                 <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-slate-400">Expira em</p>
                 <p className="mt-1 font-mono text-3xl text-[var(--cream)]" data-testid="pix-countdown">{left > 0 ? label : "expirado"}</p>
               </div>}
@@ -105,10 +105,10 @@ export default function PixPayment() {
           </div>
 
           <div className="rounded-[32px] border border-[#D4AF37]/30 bg-[#0A1628] p-6 sm:p-8">
-            {isInfinitePay ? (
+            {hasExternalCheckout ? (
               <div className="space-y-5 text-center">
                 <p className="text-sm leading-relaxed text-slate-300">
-                  Se você ainda não concluiu o pagamento, volte ao checkout seguro da InfinitePay.
+                  Se você ainda não concluiu o pagamento, volte ao checkout seguro.
                 </p>
                 {order.pix_ticket_url && (
                   <a
@@ -125,7 +125,7 @@ export default function PixPayment() {
               <>
             {order.mode === "demo" && (
               <div className="mb-5 flex items-start gap-3 rounded-2xl border border-amber-400/40 bg-amber-400/10 p-4 text-sm text-amber-100" data-testid="pix-demo-warning">
-                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" /> MODO DEMONSTRAÇÃO: este QR code não é um Pix real. Configure a InfinitePay para receber pagamentos.
+                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" /> MODO DEMONSTRAÇÃO: este QR code não é um Pix real. Configure a API de pagamento no servidor para receber pagamentos.
               </div>
             )}
             {order.pix_qr_base64 && (

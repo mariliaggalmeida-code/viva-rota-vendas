@@ -151,8 +151,8 @@ export default function Checkout() {
             <div className="flex items-start gap-4 rounded-[20px] border border-[#D4AF37] bg-[#D4AF37]/10 p-5">
               <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#D4AF37] text-[#050D1A]"><CreditCard className="h-5 w-5" /></span>
               <span>
-                <span className="block font-semibold text-[var(--cream)]">Pix, Cartão de Crédito ou Débito (InfinitePay)</span>
-                <span className="mt-1 block text-sm text-slate-300">Você será direcionado para o ambiente seguro da InfinitePay para escolher como pagar.</span>
+                <span className="block font-semibold text-[var(--cream)]">Formas de pagamento disponíveis</span>
+                <span className="mt-1 block text-sm text-slate-300">Você será direcionado para o checkout seguro do provedor de pagamento configurado.</span>
               </span>
             </div>
           </div>
@@ -190,7 +190,7 @@ export default function Checkout() {
             <button type="submit" disabled={sending || !legalAccepted} className="mt-6 flex w-full items-center justify-center gap-2 rounded-full bg-[#D4AF37] py-4 font-semibold text-[#050D1A] transition-colors hover:bg-[#F3E5AB] disabled:cursor-not-allowed disabled:opacity-60">
               {sending && <Loader2 className="h-4 w-4 animate-spin" />} Ir para pagamento
             </button>
-            <p className="mt-4 flex items-center justify-center gap-2 text-xs text-slate-400"><ShieldCheck className="h-4 w-4 text-[#D4AF37]" /> Pagamento seguro via InfinitePay</p>
+            <p className="mt-4 flex items-center justify-center gap-2 text-xs text-slate-400"><ShieldCheck className="h-4 w-4 text-[#D4AF37]" /> Pagamento processado em ambiente seguro</p>
           </div>
         </aside>
       </form>

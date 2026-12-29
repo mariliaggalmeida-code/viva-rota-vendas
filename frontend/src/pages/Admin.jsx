@@ -115,7 +115,7 @@ export default function Admin() {
         <h1 className="font-display text-5xl text-[var(--cream)]">Painel da agência</h1>
         {["demo", "unavailable"].includes(stats?.payment_mode) && (
           <p className="mt-4 flex items-start gap-2 rounded-2xl border border-amber-400/40 bg-amber-400/10 p-4 text-sm text-amber-100" data-testid="admin-demo-warning">
-            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" /> Pagamentos InfinitePay indisponíveis: configure INFINITEPAY_API_KEY no servidor.
+            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" /> Pagamentos indisponíveis: configure as variáveis PAYMENT_* no servidor.
           </p>
         )}
         <div className="mt-8 grid grid-cols-2 gap-4 lg:grid-cols-4">

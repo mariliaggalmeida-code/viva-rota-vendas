@@ -217,7 +217,7 @@ class Order(BaseDocument):
     whatsapp: str
     passengers: List[Passenger]
     status: str = "pending"
-    mode: str = "mercadopago"
+    mode: str = "payment_api"
     preference_id: Optional[str] = None
     payment_id: Optional[str] = None
     payment_method: Optional[str] = None
@@ -285,13 +285,79 @@ class SeatUpdateIn(BaseModel):
     seats_left: Optional[int] = Field(default=None, ge=0)
 
 
-# ---------- Payment providers ----------
-def infinitepay_api_key() -> str:
-    return os.environ.get("INFINITEPAY_API_KEY", "").strip()
+# ---------- Payment provider configuration ----------
+def payment_api_key() -> str:
+    return os.environ.get("PAYMENT_API_KEY", "").strip()
 
 
-def infinitepay_handle() -> str:
-    return os.environ.get("INFINITEPAY_HANDLE", "").strip()
+def payment_account_handle() -> str:
+    return os.environ.get("PAYMENT_ACCOUNT_HANDLE", "").strip()
+
+
+def payment_api_auth_headers() -> dict:
+    header_name = os.environ.get("PAYMENT_API_KEY_HEADER", "").strip()
+    if not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", header_name):
+        raise HTTPException(503, "Pagamento indisponível: configure PAYMENT_API_KEY_HEADER.")
+    prefix = os.environ.get("PAYMENT_API_KEY_PREFIX", "").strip()
+    credential = f"{prefix} {payment_api_key()}".strip() if prefix else payment_api_key()
+    return {header_name: credential, "Accept": "application/json"}
+
+
+def payment_is_configured() -> bool:
+    required = (
+        payment_api_key(),
+        payment_account_handle(),
+        os.environ.get("PAYMENT_API_KEY_HEADER", "").strip(),
+        os.environ.get("PAYMENT_CREATE_CHECKOUT_URL", "").strip(),
+        os.environ.get("PAYMENT_VERIFY_PAYMENT_URL", "").strip(),
+        os.environ.get("PAYMENT_WEBHOOK_URL", "").strip(),
+    )
+    return all(required)
+
+
+def configured_payment_url(variable: str, *, local_http: bool = False) -> str:
+    value = os.environ.get(variable, "").strip().rstrip("/")
+    try:
+        parsed = urlsplit(value)
+        hostname = parsed.hostname
+        parsed.port
+    except ValueError as exc:
+        raise HTTPException(503, f"Pagamento indisponível: {variable} inválida.") from exc
+    allow_local_http = local_http and parsed.scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or not (parsed.scheme == "https" or allow_local_http)
+    ):
+        raise HTTPException(503, f"Pagamento indisponível: configure {variable} com HTTPS.")
+    return value
+
+
+def require_payment_configuration() -> None:
+    missing = [
+        variable
+        for variable, value in (
+            ("PAYMENT_API_KEY", payment_api_key()),
+            ("PAYMENT_ACCOUNT_HANDLE", payment_account_handle()),
+            ("PAYMENT_API_KEY_HEADER", os.environ.get("PAYMENT_API_KEY_HEADER", "").strip()),
+            ("PAYMENT_CREATE_CHECKOUT_URL", os.environ.get("PAYMENT_CREATE_CHECKOUT_URL", "").strip()),
+            ("PAYMENT_VERIFY_PAYMENT_URL", os.environ.get("PAYMENT_VERIFY_PAYMENT_URL", "").strip()),
+            ("PAYMENT_WEBHOOK_URL", os.environ.get("PAYMENT_WEBHOOK_URL", "").strip()),
+        )
+        if not value
+    ]
+    if missing:
+        raise HTTPException(
+            503,
+            "Pagamento indisponível: configure no servidor: " + ", ".join(missing) + ".",
+        )
+    payment_api_auth_headers()
+    configured_payment_url("PAYMENT_CREATE_CHECKOUT_URL")
+    configured_payment_url("PAYMENT_VERIFY_PAYMENT_URL")
+    configured_payment_url("PAYMENT_WEBHOOK_URL", local_http=True)
 
 
 def configured_frontend_url() -> str:
@@ -315,19 +381,6 @@ def configured_frontend_url() -> str:
     return front
 
 
-def mp_token() -> Optional[str]:
-    return os.environ.get("MERCADOPAGO_ACCESS_TOKEN") or os.environ.get("MP_ACCESS_TOKEN") or None
-
-
-async def fetch_payment(payment_id: str) -> Optional[dict]:
-    token = mp_token()
-    if not token:
-        return None
-    async with httpx.AsyncClient(timeout=10) as c:
-        r = await c.get(f"https://api.mercadopago.com/v1/payments/{payment_id}", headers={"Authorization": f"Bearer {token}"})
-    return r.json() if r.status_code == 200 else None
-
-
 async def set_order_status(order_id: str, status: str, extra: dict) -> None:
     now = datetime.now(timezone.utc).isoformat()
     order = await db.orders.find_one_and_update(
@@ -344,21 +397,6 @@ async def set_order_status(order_id: str, status: str, extra: dict) -> None:
                 await db.coupons.update_one({"code": order["coupon_code"]}, {"$inc": {"used_count": 1}})
 
 
-STATUS_MAP = {"approved": "paid", "pending": "pending", "in_process": "pending", "authorized": "pending",
-              "rejected": "rejected", "cancelled": "cancelled", "refunded": "refunded", "charged_back": "refunded"}
-
-
-async def apply_payment(payment: dict) -> None:
-    ref = payment.get("external_reference")
-    if not ref or not ObjectId.is_valid(ref):
-        return
-    await set_order_status(ref, STATUS_MAP.get(payment.get("status"), "pending"), {
-        "payment_id": str(payment["id"]),
-        "payment_method": payment.get("payment_method_id"),
-        "status_detail": payment.get("status_detail"),
-    })
-
-
 # ---------- App ----------
 app = FastAPI()
 api = APIRouter(prefix="/api")
@@ -366,12 +404,12 @@ api = APIRouter(prefix="/api")
 
 @api.get("/")
 async def root():
-    return {"message": "Viva Rota API", "payments": "infinitepay" if infinitepay_api_key() else "unavailable"}
+    return {"message": "Viva Rota API", "payments": "configured" if payment_is_configured() else "unavailable"}
 
 
 @api.get("/config")
 async def config():
-    return {"payment_mode": "infinitepay" if infinitepay_api_key() else "unavailable"}
+    return {"payment_mode": "payment_api" if payment_is_configured() else "unavailable"}
 
 
 @api.get("/excursions")
@@ -405,10 +443,7 @@ async def create_order(body: OrderIn):
         datetime.fromisoformat(body.legal_accepted_at.replace("Z", "+00:00"))
     except ValueError as exc:
         raise HTTPException(400, "Data e hora do aceite jurídico inválidas.") from exc
-    if not infinitepay_api_key():
-        raise HTTPException(503, "Pagamento indisponível: configure INFINITEPAY_API_KEY no servidor.")
-    if not infinitepay_handle():
-        raise HTTPException(503, "Pagamento indisponível: configure INFINITEPAY_HANDLE no servidor.")
+    require_payment_configuration()
     front = configured_frontend_url()
     if len(body.passengers) != body.quantity:
         raise HTTPException(400, "Informe os dados de todos os passageiros")
@@ -430,7 +465,7 @@ async def create_order(body: OrderIn):
         excursion_id=str(exc["_id"]), excursion_title=exc["title"], excursion_date=exc["date"],
         quantity=body.quantity, unit_price=exc["price"], subtotal=subtotal, discount=discount,
         coupon_code=coupon["code"] if coupon else None, amount=amount, whatsapp=body.whatsapp,
-        passengers=body.passengers, mode="infinitepay", method="pix",
+        passengers=body.passengers, mode="payment_api", method="pix",
         created_at=now.isoformat(), updated_at=now.isoformat(),
         legal_acceptance=True,
         legal_version=body.legal_version,
@@ -440,8 +475,8 @@ async def create_order(body: OrderIn):
     oid = str(res.inserted_id)
     buyer = body.passengers[0]
 
-    pay_url = await create_pix(oid, order, buyer, front)
-    return {"order_id": oid, "code": order.code, "mode": "live", "method": "infinitepay", "redirect_url": pay_url}
+    pay_url = await create_payment_checkout(oid, order, buyer, front)
+    return {"order_id": oid, "code": order.code, "mode": "live", "method": "payment_api", "redirect_url": pay_url}
 
 
 class CouponIn(BaseModel):
@@ -507,31 +542,30 @@ def qr_base64(text: str) -> str:
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def _call_infinitepay(payload: dict, api_key: str) -> tuple[int, str]:
-    url = "https://" + "api.checkout." + "infinitepay.io/links"
+def _call_payment_api(payload: dict, headers: dict, url: str) -> tuple[int, str]:
     r = httpx.post(
         url,
         json=payload,
-        headers={"X-Api-Key": api_key, "User-Agent": "curl/8.0.0", "Accept": "application/json"},
+        headers=headers,
         timeout=20,
     )
     return r.status_code, r.text
 
 
-def _call_infinitepay_payment_check(payload: dict, api_key: str) -> tuple[int, str]:
-    url = "https://" + "api.checkout." + "infinitepay.io/payment_check"
+def _call_payment_verification(payload: dict, headers: dict, url: str) -> tuple[int, str]:
     r = httpx.post(
         url,
         json=payload,
-        headers={"X-Api-Key": api_key, "Accept": "application/json"},
+        headers=headers,
         timeout=20,
     )
     return r.status_code, r.text
 
 
-async def create_pix(oid: str, order: Order, buyer: Passenger, front: str) -> str:
-    api_key = infinitepay_api_key()
-    back = os.environ.get("BACKEND_URL", "https://viva-rota-vendas.onrender.com").strip().rstrip("/")
+async def create_payment_checkout(oid: str, order: Order, buyer: Passenger, front: str) -> str:
+    headers = payment_api_auth_headers()
+    endpoint = configured_payment_url("PAYMENT_CREATE_CHECKOUT_URL")
+    webhook_url = configured_payment_url("PAYMENT_WEBHOOK_URL", local_http=True)
     cents = max(100, int(round(float(order.amount) * 100)))
     buyer_phone = only_digits(buyer.phone)
     if buyer_phone.startswith("55") and len(buyer_phone) == 13:
@@ -546,35 +580,34 @@ async def create_pix(oid: str, order: Order, buyer: Passenger, front: str) -> st
         },
     }
     payload["redirect_url"] = f"{front}/pagamento/pix/{oid}"
-    if back.startswith("https://"):
-        payload["webhook_url"] = f"{back}/api/webhooks/infinitepay"
+    payload["webhook_url"] = webhook_url
     try:
-        status_code, body_text = await asyncio.to_thread(_call_infinitepay, payload, api_key)
+        status_code, body_text = await asyncio.to_thread(_call_payment_api, payload, headers, endpoint)
     except httpx.HTTPError as exc:
-        logger.exception("Could not reach InfinitePay")
+        logger.exception("Could not reach the configured payment API")
         await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
-        raise HTTPException(502, "Não foi possível conectar à InfinitePay. Tente novamente.") from exc
+        raise HTTPException(502, "Não foi possível conectar à API de pagamento. Tente novamente.") from exc
     if status_code >= 300:
-        logger.error("InfinitePay error (%s): %s", status_code, body_text[:500])
+        logger.error("Payment API error (%s): %s", status_code, body_text[:500])
         await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
-        raise HTTPException(502, f"InfinitePay recusou ({status_code}): {body_text[:160]}")
+        raise HTTPException(502, f"A API de pagamento recusou a solicitação ({status_code}): {body_text[:160]}")
     try:
         data = json.loads(body_text)
     except json.JSONDecodeError as exc:
-        logger.error("InfinitePay returned invalid JSON: %s", body_text[:500])
+        logger.error("Payment API returned invalid JSON: %s", body_text[:500])
         await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
-        raise HTTPException(502, "A InfinitePay retornou uma resposta inválida. Tente novamente.") from exc
+        raise HTTPException(502, "A API de pagamento retornou uma resposta inválida. Tente novamente.") from exc
     if not isinstance(data, dict):
-        logger.error("InfinitePay returned an unexpected response: %s", body_text[:500])
+        logger.error("Payment API returned an unexpected response: %s", body_text[:500])
         await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
-        raise HTTPException(502, "A InfinitePay retornou uma resposta inesperada. Tente novamente.")
+        raise HTTPException(502, "A API de pagamento retornou uma resposta inesperada. Tente novamente.")
     pay_url = data.get("url")
     if not isinstance(pay_url, str) or not re.match(r"^https?://", pay_url):
-        logger.error("InfinitePay response missing a valid checkout URL: %s", body_text[:500])
+        logger.error("Payment API response missing a valid checkout URL: %s", body_text[:500])
         await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
-        raise HTTPException(502, "A InfinitePay não retornou um link de pagamento válido.")
+        raise HTTPException(502, "A API de pagamento não retornou um link de checkout válido.")
     await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {
-        "payment_id": str(data.get("slug") or ""), "payment_method": "infinitepay", "pix_ticket_url": pay_url
+        "payment_id": str(data.get("slug") or ""), "payment_method": "payment_api", "pix_ticket_url": pay_url
     }})
     return pay_url
 
@@ -594,18 +627,12 @@ async def order_status(oid: str, payment_id: Optional[str] = None):
     o = await db.orders.find_one({"_id": ObjectId(oid)})
     if not o:
         raise HTTPException(404, "Pedido não encontrado")
-    pid = payment_id or (o.get("payment_id") if o.get("status") == "pending" else None)
-    if pid and o.get("payment_method") != "infinitepay":
-        payment = await fetch_payment(pid)
-        if payment and payment.get("external_reference") == oid:
-            await apply_payment(payment)
-            o = await db.orders.find_one({"_id": ObjectId(oid)})
     return public_order(o)
 
 
 @api.post("/orders/{oid}/demo-pay")
 async def demo_pay(oid: str):
-    if infinitepay_api_key():
+    if payment_is_configured():
         raise HTTPException(403, "Modo demonstração desativado")
     if not ObjectId.is_valid(oid):
         raise HTTPException(404, "Pedido não encontrado")
@@ -614,21 +641,6 @@ async def demo_pay(oid: str):
         raise HTTPException(404, "Pedido não encontrado")
     await set_order_status(oid, "paid", {"payment_method": "demo"})
     return public_order(await db.orders.find_one({"_id": ObjectId(oid)}))
-
-
-@api.post("/webhooks/mercadopago")
-async def mp_webhook(request: Request):
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    pid = (body.get("data") or {}).get("id") or request.query_params.get("data.id") or request.query_params.get("id")
-    kind = body.get("type") or request.query_params.get("type") or request.query_params.get("topic")
-    if kind == "payment" and pid:
-        payment = await fetch_payment(str(pid))
-        if payment:
-            await apply_payment(payment)
-    return {"received": True}
 
 
 # ---------- Admin ----------
@@ -884,7 +896,7 @@ async def admin_stats(_: dict = Depends(current_admin)):
         "pending_orders": await db.orders.count_documents({"status": "pending"}),
         "active_excursions": await db.excursions.count_documents({"active": True}),
         "next_departure": {"title": nxt["title"], "date": nxt["date"]} if nxt else None,
-        "payment_mode": "infinitepay" if infinitepay_api_key() else "unavailable",
+        "payment_mode": "payment_api" if payment_is_configured() else "unavailable",
     }
 
 
@@ -997,8 +1009,8 @@ async def shutdown():
 
 
 
-@api.post("/webhooks/infinitepay")
-async def infinitepay_webhook(request: Request):
+@api.post("/webhooks/payment")
+async def payment_webhook(request: Request):
     try:
         body = await request.json()
     except ValueError as exc:
@@ -1008,7 +1020,7 @@ async def infinitepay_webhook(request: Request):
     oid = str(body.get("order_nsu") or "")
     if not ObjectId.is_valid(oid):
         raise HTTPException(400, "Pedido inválido no webhook")
-    await confirm_infinitepay_payment(
+    await confirm_payment(
         oid,
         str(body.get("transaction_nsu") or ""),
         str(body.get("invoice_slug") or body.get("slug") or ""),
@@ -1017,7 +1029,7 @@ async def infinitepay_webhook(request: Request):
 
 
 @api.post("/orders/{oid}/confirm-return")
-async def confirm_infinitepay_return(oid: str, request: Request):
+async def confirm_payment_return(oid: str, request: Request):
     if not ObjectId.is_valid(oid):
         raise HTTPException(404, "Pedido não encontrado")
     try:
@@ -1026,7 +1038,7 @@ async def confirm_infinitepay_return(oid: str, request: Request):
         raise HTTPException(400, "Dados de confirmação inválidos") from exc
     if not isinstance(body, dict) or str(body.get("order_nsu") or "") != oid:
         raise HTTPException(400, "Referência do pedido inválida")
-    order = await confirm_infinitepay_payment(
+    order = await confirm_payment(
         oid,
         str(body.get("transaction_nsu") or ""),
         str(body.get("slug") or body.get("invoice_slug") or ""),
@@ -1034,38 +1046,38 @@ async def confirm_infinitepay_return(oid: str, request: Request):
     return public_order(order)
 
 
-async def confirm_infinitepay_payment(oid: str, transaction_nsu: str, slug: str) -> dict:
+async def confirm_payment(oid: str, transaction_nsu: str, slug: str) -> dict:
     if not transaction_nsu or not slug:
         raise HTTPException(400, "Dados de pagamento incompletos")
-    api_key = infinitepay_api_key()
-    handle = infinitepay_handle()
-    if not api_key or not handle:
-        raise HTTPException(503, "Confirmação indisponível: configure as credenciais InfinitePay no servidor.")
-    order = await db.orders.find_one({"_id": ObjectId(oid), "mode": "infinitepay"})
+    require_payment_configuration()
+    account_handle = payment_account_handle()
+    order = await db.orders.find_one({"_id": ObjectId(oid), "mode": "payment_api"})
     if not order:
         raise HTTPException(404, "Pedido não encontrado")
 
     payload = {
-        "handle": handle,
+        "handle": account_handle,
         "order_nsu": oid,
         "transaction_nsu": transaction_nsu,
         "slug": slug,
     }
+    verification_url = configured_payment_url("PAYMENT_VERIFY_PAYMENT_URL")
+    headers = payment_api_auth_headers()
     try:
         status_code, body_text = await asyncio.to_thread(
-            _call_infinitepay_payment_check, payload, api_key
+            _call_payment_verification, payload, headers, verification_url
         )
     except httpx.HTTPError as exc:
-        logger.exception("Could not verify InfinitePay payment")
-        raise HTTPException(502, "Não foi possível confirmar o pagamento com a InfinitePay.") from exc
+        logger.exception("Could not verify payment with the configured API")
+        raise HTTPException(502, "Não foi possível confirmar o pagamento.") from exc
     if status_code >= 300:
-        logger.error("InfinitePay payment check error (%s): %s", status_code, body_text[:500])
-        raise HTTPException(502, "A InfinitePay não conseguiu confirmar o pagamento.")
+        logger.error("Payment verification API error (%s): %s", status_code, body_text[:500])
+        raise HTTPException(502, "A API de pagamento não conseguiu confirmar o pagamento.")
     try:
         payment = json.loads(body_text)
     except json.JSONDecodeError as exc:
-        logger.error("InfinitePay payment check returned invalid JSON: %s", body_text[:500])
-        raise HTTPException(502, "A InfinitePay retornou uma resposta inválida.") from exc
+        logger.error("Payment verification API returned invalid JSON: %s", body_text[:500])
+        raise HTTPException(502, "A API de pagamento retornou uma resposta inválida.") from exc
     expected_amount = int(round(float(order["amount"]) * 100))
     if (
         isinstance(payment, dict)
@@ -1075,7 +1087,7 @@ async def confirm_infinitepay_payment(oid: str, transaction_nsu: str, slug: str)
     ):
         await set_order_status(oid, "paid", {
             "payment_id": transaction_nsu,
-            "payment_method": str(payment.get("capture_method") or "infinitepay"),
+            "payment_method": str(payment.get("capture_method") or "payment_api"),
             "status_detail": "approved",
         })
     updated_order = await db.orders.find_one({"_id": ObjectId(oid)})
