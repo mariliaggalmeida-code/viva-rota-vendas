@@ -14,10 +14,10 @@ export const Footer = () => {
     <>
       <footer className="relative overflow-hidden border-t border-[#D4AF37]/15 bg-[#030913] px-5 pb-10 pt-20 sm:px-10" data-testid="site-footer">
         <div className="mx-auto max-w-[1400px]">
-          <div className="grid gap-12 md:grid-cols-3">
+          <div className="grid gap-12 md:grid-cols-3 xl:grid-cols-[390px_1fr_1fr]">
             <div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-                <LogoMark className="h-10 w-10 shrink-0 object-contain" />
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-3 xl:flex-nowrap">
+                <LogoMark className="h-[120px] w-[120px] shrink-0 object-contain" />
                 <div className="min-w-0 max-w-full sm:max-w-[260px]">
                   <CadasturLogo className="h-10 w-auto max-w-full object-contain" />
                 </div>
