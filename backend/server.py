@@ -959,17 +959,55 @@ async def admin_orders(_: dict = Depends(current_admin)):
 
 
 @api.post("/admin/orders/{oid}/verify-payment")
-async def admin_verify_payment(oid: str, _: dict = Depends(current_admin)):
+async def admin_verify_payment(oid: str, request: Request, _: dict = Depends(current_admin)):
+    try:
+        raw_body = await request.body()
+        body = json.loads(raw_body) if raw_body else {}
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(400, "Dados de verificação inválidos") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Dados de verificação inválidos")
+
+    query = request.query_params
+    order_nsu = str(body.get("order_nsu") or query.get("order_nsu") or oid)
+    if not ObjectId.is_valid(order_nsu):
+        raise HTTPException(404, "Pedido não encontrado")
+    oid = order_nsu
     if not ObjectId.is_valid(oid):
         raise HTTPException(404, "Pedido não encontrado")
     order = await db.orders.find_one({"_id": ObjectId(oid), "mode": "payment_api"})
     if not order:
         raise HTTPException(404, "Pedido não encontrado")
+
+    transaction_nsu = str(
+        body.get("transaction_nsu")
+        or query.get("transaction_nsu")
+        or order.get("transaction_nsu")
+        or ""
+    )
+    slug = str(
+        body.get("slug")
+        or body.get("invoice_slug")
+        or query.get("slug")
+        or query.get("invoice_slug")
+        or order.get("slug")
+        or order.get("payment_id")
+        or ""
+    )
+    receipt_url = str(
+        body.get("receipt_url")
+        or query.get("receipt_url")
+        or order.get("receipt_url")
+        or ""
+    )
     return Order.from_mongo(await confirm_payment(
         oid,
-        str(order.get("transaction_nsu") or ""),
-        str(order.get("slug") or order.get("payment_id") or ""),
-        str(order.get("receipt_url") or ""),
+        transaction_nsu,
+        slug,
+        receipt_url,
+        handle="vivarotaviagens",
+        verification_urls=[PAYMENT_CHECK_FALLBACK_URL],
+        require_identifiers=False,
     )).model_dump()
 
 
@@ -1157,10 +1195,19 @@ async def confirm_payment_return(oid: str, request: Request):
     return public_order(order)
 
 
-async def confirm_payment(oid: str, transaction_nsu: str, slug: str, receipt_url: str = "") -> dict:
-    if not transaction_nsu or not slug:
+async def confirm_payment(
+    oid: str,
+    transaction_nsu: str,
+    slug: str,
+    receipt_url: str = "",
+    *,
+    handle: Optional[str] = None,
+    verification_urls: Optional[list[str]] = None,
+    require_identifiers: bool = True,
+) -> dict:
+    if require_identifiers and (not transaction_nsu or not slug):
         raise HTTPException(400, "Dados de pagamento incompletos")
-    account_handle = payment_account_handle()
+    account_handle = handle or payment_account_handle()
     if not payment_api_key() or not account_handle:
         raise HTTPException(503, "Pagamento indisponível: configure PAYMENT_API_KEY e PAYMENT_ACCOUNT_HANDLE.")
     headers = payment_api_auth_headers()
@@ -1174,23 +1221,27 @@ async def confirm_payment(oid: str, transaction_nsu: str, slug: str, receipt_url
     if not order:
         raise HTTPException(404, "Pedido não encontrado")
 
-    payment_details = {
-        "transaction_nsu": transaction_nsu,
-        "slug": slug,
-    }
+    transaction_nsu = transaction_nsu or str(order.get("transaction_nsu") or "")
+    slug = slug or str(order.get("slug") or order.get("payment_id") or "")
+    receipt_url = receipt_url or str(order.get("receipt_url") or "")
+    payment_details = {}
+    if transaction_nsu:
+        payment_details["transaction_nsu"] = transaction_nsu
+    if slug:
+        payment_details["slug"] = slug
     if receipt_url:
         payment_details["receipt_url"] = receipt_url
-    await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": payment_details})
+    if payment_details:
+        await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": payment_details})
 
-    payload = {
-        "handle": account_handle,
-        "order_nsu": oid,
-        "transaction_nsu": transaction_nsu,
-        "slug": slug,
-    }
+    payload = {"handle": account_handle, "order_nsu": oid}
+    if transaction_nsu:
+        payload["transaction_nsu"] = transaction_nsu
+    if slug:
+        payload["slug"] = slug
     payment = None
     last_error = None
-    for verification_url in payment_verification_urls():
+    for verification_url in verification_urls or payment_verification_urls():
         try:
             status_code, body_text = await asyncio.wait_for(
                 asyncio.to_thread(
@@ -1200,43 +1251,91 @@ async def confirm_payment(oid: str, transaction_nsu: str, slug: str, receipt_url
             )
         except asyncio.TimeoutError as exc:
             last_error = exc
-            logger.warning("Payment verification request timed out for %s", verification_url)
+            logger.warning(
+                "Payment verification failed: HTTP unavailable; body=request timed out (%s)",
+                verification_url,
+            )
             continue
         except httpx.HTTPError as exc:
             last_error = exc
-            logger.warning("Could not reach payment verification URL %s: %s", verification_url, exc)
+            response = getattr(exc, "response", None)
+            response_status = response.status_code if response else "unavailable"
+            response_body = response.text[:500] if response else str(exc)[:500]
+            logger.warning(
+                "Payment verification failed: HTTP %s; body=%s",
+                response_status,
+                response_body,
+            )
             continue
         if status_code >= 300:
             last_error = HTTPException(502, "A API de pagamento não conseguiu confirmar o pagamento.")
-            logger.error("Payment verification API error (%s): %s", status_code, body_text[:500])
+            logger.error("Payment verification failed: HTTP %s; body=%s", status_code, body_text[:500])
             continue
         try:
             payment = json.loads(body_text)
             break
         except json.JSONDecodeError as exc:
             last_error = exc
-            logger.error("Payment verification API returned invalid JSON: %s", body_text[:500])
+            logger.error("Payment verification failed: HTTP %s; invalid JSON body=%s", status_code, body_text[:500])
     if payment is None:
         if isinstance(last_error, asyncio.TimeoutError):
             raise HTTPException(504, "A verificação do pagamento excedeu o tempo limite. Tente novamente.") from last_error
         logger.error("Could not verify payment with either payment API URL: %s", last_error)
         raise HTTPException(502, "Não foi possível confirmar o pagamento.") from last_error
 
-    if isinstance(payment, dict) and payment.get("receipt_url"):
+    payment_sections = []
+    pending_sections = [payment] if isinstance(payment, dict) else []
+    while pending_sections:
+        section = pending_sections.pop(0)
+        payment_sections.append(section)
+        pending_sections.extend(
+            section[key]
+            for key in ("data", "payment", "order")
+            if isinstance(section.get(key), dict)
+        )
+    response_receipt = next(
+        (section.get("receipt_url") for section in payment_sections if section.get("receipt_url")),
+        "",
+    )
+    provider_receipt_found = bool(response_receipt)
+    receipt_url = str(response_receipt or receipt_url or "")
+    if receipt_url:
         await db.orders.update_one(
             {"_id": ObjectId(oid)},
-            {"$set": {"receipt_url": str(payment["receipt_url"])}},
+            {"$set": {"receipt_url": receipt_url}},
         )
-    expected_amount = int(round(float(order["amount"]) * 100))
-    if (
-        isinstance(payment, dict)
-        and payment.get("success") is True
-        and payment.get("paid") is True
-        and payment.get("amount") == expected_amount
-    ):
+    paid_statuses = {"paid", "succeeded", "success", "completed", "approved"}
+    confirmed = any(
+        section.get("paid") is True
+        or str(section.get("status") or "").strip().lower() in paid_statuses
+        for section in payment_sections
+    )
+    response_transaction_nsu = next(
+        (section.get("transaction_nsu") for section in payment_sections if section.get("transaction_nsu")),
+        "",
+    )
+    response_slug = next(
+        (section.get("slug") or section.get("invoice_slug") for section in payment_sections if section.get("slug") or section.get("invoice_slug")),
+        "",
+    )
+    transaction_nsu = str(response_transaction_nsu or transaction_nsu or "")
+    slug = str(response_slug or slug or "")
+    if receipt_url or transaction_nsu or slug:
+        await db.orders.update_one(
+            {"_id": ObjectId(oid)},
+            {"$set": {
+                **({"receipt_url": receipt_url} if receipt_url else {}),
+                **({"transaction_nsu": transaction_nsu} if transaction_nsu else {}),
+                **({"slug": slug} if slug else {}),
+            }},
+        )
+    if confirmed or provider_receipt_found:
         await set_order_status(oid, "paid", {
-            "payment_id": transaction_nsu,
-            "payment_method": str(payment.get("capture_method") or "payment_api"),
+            **({"payment_id": transaction_nsu} if transaction_nsu else {}),
+            "payment_method": str(next(
+                (section.get("capture_method") for section in payment_sections if section.get("capture_method")),
+                "payment_api",
+            )),
             "status_detail": "approved",
         })
     try:
