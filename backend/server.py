@@ -824,20 +824,27 @@ app.include_router(api)
 
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
-cors_origins = [
-    origin.strip().rstrip("/")
-    for origin in os.environ.get("CORS_ORIGINS", os.environ.get("FRONTEND_URL", "")).split(",")
-    if origin.strip().rstrip("/")
-]
+cors_origins = []
+for variable in ("FRONTEND_URL", "CORS_ORIGINS"):
+    for configured_origin in os.environ.get(variable, "").split(","):
+        origin = configured_origin.strip().rstrip("/")
+        if origin and origin not in cors_origins:
+            cors_origins.append(origin)
+
 if not cors_origins:
     cors_origins = ["http://localhost:3000"]
+
+vercel_origin = "https://viva-rota-vendas.vercel.app"
+if vercel_origin not in cors_origins:
+    cors_origins.append(vercel_origin)
 
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
     allow_origins=cors_origins,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    max_age=600,
 )
 
 IMG = "https://images.unsplash.com/{}?crop=entropy&cs=srgb&fm=jpg&q=85&w=1600"
