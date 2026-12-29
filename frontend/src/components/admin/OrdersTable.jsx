@@ -6,7 +6,10 @@ import { Label } from "../ui/label";
 import { api, brl, errMsg, fmtDate, fmtWhats, maskCPF } from "../../lib/api";
 
 const STATUS = {
-  paid: ["Pago", "bg-emerald-500/15 text-emerald-300"],
+  paid: ["Confirmado/Pago", "bg-emerald-500/15 text-emerald-300"],
+  confirmado: ["Confirmado/Pago", "bg-emerald-500/15 text-emerald-300"],
+  confirmed: ["Confirmado/Pago", "bg-emerald-500/15 text-emerald-300"],
+  pago: ["Confirmado/Pago", "bg-emerald-500/15 text-emerald-300"],
   pending: ["Pendente", "bg-amber-500/15 text-amber-200"],
   rejected: ["Recusado", "bg-rose-500/15 text-rose-300"],
   cancelled: ["Cancelado", "bg-rose-500/15 text-rose-300"],
@@ -28,7 +31,7 @@ const ticketMsg = (o) =>
 
 const exportCsv = (orders) => {
   const rows = [["Pedido", "Excursão", "Data", "Passageiro", "CPF", "Telefone", "E-mail", "WhatsApp do pedido"]];
-  orders.filter((o) => o.status === "paid").forEach((o) =>
+  orders.filter((o) => ["paid", "confirmed", "confirmado", "pago"].includes(String(o.status).toLowerCase())).forEach((o) =>
     (o.passengers || []).forEach((p) => rows.push([o.code, o.excursion_title, o.excursion_date, p.name, maskCPF(p.cpf), p.phone, p.email, o.whatsapp])));
   const csv = rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\n");
   const a = document.createElement("a");
@@ -105,7 +108,8 @@ export const OrdersTable = ({ orders, onOrderDeleted }) => {
           <tbody>
             {list.length === 0 && <tr><td colSpan={7} className="p-8 text-center text-slate-400">Nenhum pedido ainda.</td></tr>}
             {list.map((o) => {
-              const [label, cls] = STATUS[o.status] || [o.status, "bg-white/10"];
+              const status = String(o.status).toLowerCase();
+              const [label, cls] = STATUS[status] || [o.status, "bg-white/10"];
               const receiptUrl = safeReceiptUrl(o.receipt_url);
               return (
                 <Fragment key={o.id}>

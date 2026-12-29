@@ -224,6 +224,7 @@ class Order(BaseDocument):
     receipt_url: Optional[str] = None
     transaction_nsu: Optional[str] = None
     slug: Optional[str] = None
+    client_reported_status: Optional[str] = None
     status_detail: Optional[str] = None
     seats_counted: bool = False
     method: str = "pix"
@@ -1193,6 +1194,62 @@ async def confirm_payment_return(oid: str, request: Request):
         str(body.get("receipt_url") or ""),
     )
     return public_order(order)
+
+
+@api.post("/orders/{order_nsu}/confirm-by-client")
+async def confirm_payment_by_client(order_nsu: str, request: Request):
+    if not ObjectId.is_valid(order_nsu):
+        raise HTTPException(404, "Pedido não encontrado")
+    try:
+        raw_body = await request.body()
+        body = json.loads(raw_body) if raw_body else {}
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(400, "Dados de confirmação inválidos") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Dados de confirmação inválidos")
+
+    order_id = ObjectId(order_nsu)
+    order = await db.orders.find_one({"_id": order_id, "mode": "payment_api"})
+    if not order:
+        raise HTTPException(404, "Pedido não encontrado")
+
+    query = request.query_params
+    transaction_nsu = str(
+        body.get("transaction_nsu")
+        or query.get("transaction_nsu")
+        or order.get("transaction_nsu")
+        or ""
+    )
+    slug = str(
+        body.get("slug")
+        or body.get("invoice_slug")
+        or query.get("slug")
+        or query.get("invoice_slug")
+        or order.get("slug")
+        or order.get("payment_id")
+        or ""
+    )
+    receipt_url = str(
+        body.get("receipt_url")
+        or query.get("receipt_url")
+        or order.get("receipt_url")
+        or ""
+    )
+    reported_status = body.get("status") or query.get("status")
+    if reported_status:
+        await db.orders.update_one(
+            {"_id": order_id},
+            {"$set": {"client_reported_status": str(reported_status)[:100]}},
+        )
+
+    confirmed_order = await confirm_payment(
+        order_nsu,
+        transaction_nsu,
+        slug,
+        receipt_url,
+        require_identifiers=False,
+    )
+    return public_order(confirmed_order)
 
 
 async def confirm_payment(
