@@ -838,10 +838,13 @@ vercel_origin = "https://viva-rota-vendas.vercel.app"
 if vercel_origin not in cors_origins:
     cors_origins.append(vercel_origin)
 
+vercel_preview_origin_regex = r"^https://viva-rota-vendas(?:-[a-z0-9-]+)*\.vercel\.app$"
+
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
     allow_origins=cors_origins,
+    allow_origin_regex=vercel_preview_origin_regex,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
     max_age=600,
