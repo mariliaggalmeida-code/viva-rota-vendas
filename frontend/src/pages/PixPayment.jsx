@@ -1,4 +1,5 @@
 import { useNavigate } from "react-router-dom";
+import { Logo } from "../components/site/Logo";
 
 const getReceiptUrl = () => {
   const value = new URLSearchParams(window.location.search).get("receipt_url");
@@ -21,7 +22,12 @@ export default function PixPayment() {
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-[#050D1A] px-5">
-      <div className="flex w-full max-w-sm flex-col gap-4">
+      <div className="flex w-full max-w-sm flex-col items-center gap-4 text-center">
+        <Logo />
+        <p className="font-display text-3xl text-[var(--cream)]">Obrigado pela compra!</p>
+        <p className="mb-4 text-sm leading-relaxed text-slate-300">
+          Suas passagens e as demais informações serão enviadas pelo WhatsApp em breve.
+        </p>
         <button
           type="button"
           onClick={openReceipt}

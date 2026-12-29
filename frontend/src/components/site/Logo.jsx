@@ -1,15 +1,28 @@
-﻿export const LogoMark = ({ className = "h-9 w-9" }) => (
+﻿import { useState } from "react";
+
+export const LogoMark = ({ className = "h-9 w-9" }) => (
   <img src="/logo.png" alt="Viva Rota" className={className} />
 );
 
-export const Logo = () => (
-  <img
-    src="/logo.png"
-    alt="Viva Rota"
-    className="h-32 w-auto"
-    data-testid="brand-logo"
-  />
-);
+export const Logo = () => {
+  const [imageFailed, setImageFailed] = useState(false);
+  if (imageFailed) {
+    return (
+      <span className="flex h-32 items-center font-display text-4xl font-semibold text-[#D4AF37]" role="img" aria-label="Viva Rota" data-testid="brand-logo">
+        Viva Rota
+      </span>
+    );
+  }
+  return (
+    <img
+      src="/logo.png"
+      alt="Viva Rota"
+      className="h-32 w-auto"
+      data-testid="brand-logo"
+      onError={() => setImageFailed(true)}
+    />
+  );
+};
 
 export const CadasturLogo = ({ className = "h-16 w-auto", testid = "cadastur-logo" }) => (
   <picture>
