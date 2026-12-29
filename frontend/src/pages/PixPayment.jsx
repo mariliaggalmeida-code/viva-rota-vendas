@@ -1,11 +1,28 @@
 import { useCallback, useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { Copy, Loader2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Header } from "../components/site/Header";
 import { Confirmed } from "../components/site/Confirmed";
 import { Eyebrow } from "../components/site/Motion";
 import { api, brl, errMsg } from "../lib/api";
+
+const STATUS_TIMEOUT_MS = 10_000;
+const CONFIRM_TIMEOUT_MS = 30_000;
+const MAX_AUTOMATIC_CHECKS = 12;
+
+const paymentErrorMessage = (error) => {
+  if (error?.code === "ECONNABORTED" || error?.code === "ETIMEDOUT") {
+    return "A consulta demorou demais. Tente verificar o pagamento novamente.";
+  }
+  if (error?.response?.status === 404) {
+    return "Não encontramos este pedido ainda. Confira o link ou tente consultar novamente.";
+  }
+  if ([502, 504].includes(error?.response?.status)) {
+    return "A confirmação do provedor está demorando. Você pode tentar novamente em instantes.";
+  }
+  return errMsg(error);
+};
 
 const useCountdown = (iso) => {
   const [left, setLeft] = useState(0);
@@ -37,32 +54,83 @@ export default function PixPayment() {
   }
   const [order, setOrder] = useState(null);
   const [simulating, setSimulating] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
+  const [automaticChecks, setAutomaticChecks] = useState(0);
   const { left, label } = useCountdown(order?.pix_expires_at);
   const hasExternalCheckout = Boolean(order?.pix_ticket_url);
+  const hasReturnData = returnOrderNsu === orderId && Boolean(transactionNsu && slug);
 
-  const load = useCallback(() => {
-    if (!orderId) return Promise.resolve();
-    return api.get(`/orders/${orderId}/status`).then((r) => setOrder(r.data)).catch(() => {});
+  const loadStatus = useCallback(async () => {
+    if (!orderId) return;
+    try {
+      const { data } = await api.get(`/orders/${orderId}/status`, { timeout: STATUS_TIMEOUT_MS });
+      setOrder(data);
+      setLoadError("");
+    } catch (error) {
+      setLoadError(paymentErrorMessage(error));
+    }
   }, [orderId]);
 
-  useEffect(() => {
-    if (!orderId) return;
-    if (returnOrderNsu === orderId && transactionNsu && slug) {
-      api.post(`/orders/${orderId}/confirm-return`, {
-        order_nsu: returnOrderNsu,
-        transaction_nsu: transactionNsu,
-        slug,
-      }).then((r) => setOrder(r.data)).catch(() => load());
+  const verifyOrLoad = useCallback(async () => {
+    if (!orderId) {
+      setLoadError("Não recebemos a referência deste pedido. Volte ao site e tente novamente.");
+      setLoading(false);
       return;
     }
-    load();
-  }, [orderId, returnOrderNsu, transactionNsu, slug, load]);
+    setLoading(true);
+    setLoadError("");
+    setAutomaticChecks(0);
+    try {
+      let data;
+      if (hasReturnData) {
+        try {
+          const response = await api.post(`/orders/${orderId}/confirm-return`, {
+            order_nsu: returnOrderNsu,
+            transaction_nsu: transactionNsu,
+            slug,
+          }, { timeout: CONFIRM_TIMEOUT_MS });
+          data = response.data;
+        } catch {
+          const response = await api.get(`/orders/${orderId}/status`, { timeout: STATUS_TIMEOUT_MS });
+          data = response.data;
+          if (data.status !== "paid") {
+            setLoadError("O pedido foi encontrado, mas a InfinitePay ainda não confirmou o pagamento. Tente verificar novamente.");
+          }
+        }
+      } else {
+        const response = await api.get(`/orders/${orderId}/status`, { timeout: STATUS_TIMEOUT_MS });
+        data = response.data;
+      }
+      setOrder(data);
+      if (hasReturnData && data.status === "pending") {
+        setLoadError("O pagamento ainda está pendente de confirmação. Você pode tentar verificar novamente.");
+      }
+    } catch (error) {
+      setLoadError(paymentErrorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }, [hasReturnData, orderId, returnOrderNsu, slug, transactionNsu]);
 
   useEffect(() => {
-    if (!order || order.status !== "pending") return undefined;
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [order, load]);
+    verifyOrLoad();
+  }, [verifyOrLoad, retryCount]);
+
+  useEffect(() => {
+    if (order?.status !== "pending" || automaticChecks >= MAX_AUTOMATIC_CHECKS) return undefined;
+    const timer = setTimeout(() => {
+      setAutomaticChecks((count) => count + 1);
+      loadStatus();
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [automaticChecks, loadStatus, order?.status]);
+
+  const retryVerification = () => {
+    setLoading(true);
+    setRetryCount((count) => count + 1);
+  };
 
   const copy = async () => {
     try {
@@ -87,7 +155,17 @@ export default function PixPayment() {
   return (
     <main className="min-h-screen px-5 pb-24 pt-32 sm:px-10" data-testid="pix-page">
       <Header />
-      {!order && <p className="text-center font-mono text-sm text-slate-400">Carregando…</p>}
+      {!order && loading && <p className="text-center font-mono text-sm text-slate-400" role="status">Consultando o pedido…</p>}
+      {!loading && !order && (
+        <section className="mx-auto mt-8 max-w-xl space-y-4 rounded-3xl border border-amber-400/30 bg-[#0A1628] p-6 text-center" role="alert" data-testid="payment-load-error">
+          <p className="text-slate-200">{loadError || "Não foi possível localizar o pedido."}</p>
+          <button onClick={retryVerification} className="w-full rounded-full bg-[#D4AF37] px-6 py-3 font-semibold text-[#050D1A] disabled:opacity-60" disabled={loading}>
+            Tentar novamente
+          </button>
+          {receiptUrl && <a href={receiptUrl} target="_blank" rel="noopener noreferrer" className="block text-[#D4AF37] underline">Abrir comprovante</a>}
+          <Link to="/" className="block text-sm text-slate-300 underline">Voltar ao site</Link>
+        </section>
+      )}
       {order?.status === "paid" && (
         <div className="mx-auto max-w-xl space-y-4">
           <Confirmed order={order} />
@@ -110,7 +188,12 @@ export default function PixPayment() {
         </div>
       )}
       {order && ["rejected", "cancelled", "error"].includes(order.status) && (
-        <p className="text-center font-display text-4xl text-[var(--cream)]" data-testid="pix-failed">Pagamento não concluído. Tente novamente.</p>
+        <section className="mx-auto mt-8 max-w-xl space-y-4 text-center" data-testid="pix-failed">
+          <p className="font-display text-4xl text-[var(--cream)]">Pagamento não concluído. Tente novamente.</p>
+          <button onClick={retryVerification} className="rounded-full bg-[#D4AF37] px-6 py-3 font-semibold text-[#050D1A]" disabled={loading}>Tentar verificar novamente</button>
+          {receiptUrl && <a href={receiptUrl} target="_blank" rel="noopener noreferrer" className="block text-[#D4AF37] underline">Abrir comprovante</a>}
+          <Link to="/" className="block text-sm text-slate-300 underline">Voltar ao site</Link>
+        </section>
       )}
       {order?.status === "pending" && (
         <div className="mx-auto grid max-w-5xl items-center gap-12 lg:grid-cols-2">
@@ -134,7 +217,17 @@ export default function PixPayment() {
                 <p className="mt-1 font-mono text-3xl text-[var(--cream)]" data-testid="pix-countdown">{left > 0 ? label : "expirado"}</p>
               </div>}
             </div>
-            <p className="mt-6 flex items-center gap-2 text-sm text-slate-300"><Loader2 className="h-4 w-4 animate-spin text-[#D4AF37]" /> Aguardando pagamento…</p>
+            <p className="mt-6 flex items-center gap-2 text-sm text-slate-300">
+              {automaticChecks < MAX_AUTOMATIC_CHECKS && <Loader2 className="h-4 w-4 animate-spin text-[#D4AF37]" />}
+              {automaticChecks < MAX_AUTOMATIC_CHECKS ? "Aguardando confirmação do pagamento…" : "A consulta automática foi pausada."}
+            </p>
+            {loadError && <p className="mt-3 text-sm text-amber-200" role="alert">{loadError}</p>}
+            {automaticChecks >= MAX_AUTOMATIC_CHECKS && <p className="mt-2 text-sm text-slate-400">Se já pagou, tente verificar novamente ou abra o comprovante.</p>}
+            <button onClick={retryVerification} disabled={loading} className="mt-4 rounded-full border border-[#D4AF37]/60 px-5 py-2 text-sm text-[#F3EAD3] disabled:opacity-60">
+              {loading ? "Verificando…" : "Tentar verificar novamente"}
+            </button>
+            {receiptUrl && <a href={receiptUrl} target="_blank" rel="noopener noreferrer" className="mt-3 block text-sm text-[#D4AF37] underline">Abrir comprovante</a>}
+            <Link to="/" className="mt-2 block text-sm text-slate-400 underline">Voltar ao site</Link>
           </div>
 
           <div className="rounded-[32px] border border-[#D4AF37]/30 bg-[#0A1628] p-6 sm:p-8">

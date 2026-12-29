@@ -691,7 +691,10 @@ def public_order(o: dict) -> dict:
 async def order_status(oid: str, payment_id: Optional[str] = None):
     if not ObjectId.is_valid(oid):
         raise HTTPException(404, "Pedido não encontrado")
-    o = await db.orders.find_one({"_id": ObjectId(oid)})
+    try:
+        o = await asyncio.wait_for(db.orders.find_one({"_id": ObjectId(oid)}), timeout=10)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(504, "A consulta do pedido excedeu o tempo limite. Tente novamente.") from exc
     if not o:
         raise HTTPException(404, "Pedido não encontrado")
     return public_order(o)
@@ -1118,7 +1121,13 @@ async def confirm_payment(oid: str, transaction_nsu: str, slug: str) -> dict:
         raise HTTPException(400, "Dados de pagamento incompletos")
     require_payment_configuration()
     account_handle = payment_account_handle()
-    order = await db.orders.find_one({"_id": ObjectId(oid), "mode": "payment_api"})
+    try:
+        order = await asyncio.wait_for(
+            db.orders.find_one({"_id": ObjectId(oid), "mode": "payment_api"}),
+            timeout=10,
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(504, "A consulta do pedido excedeu o tempo limite. Tente novamente.") from exc
     if not order:
         raise HTTPException(404, "Pedido não encontrado")
 
@@ -1131,9 +1140,15 @@ async def confirm_payment(oid: str, transaction_nsu: str, slug: str) -> dict:
     verification_url = configured_payment_url("PAYMENT_VERIFY_PAYMENT_URL")
     headers = payment_api_auth_headers()
     try:
-        status_code, body_text = await asyncio.to_thread(
-            _call_payment_verification, payload, headers, verification_url
+        status_code, body_text = await asyncio.wait_for(
+            asyncio.to_thread(
+                _call_payment_verification, payload, headers, verification_url
+            ),
+            timeout=25,
         )
+    except asyncio.TimeoutError as exc:
+        logger.warning("Payment verification request exceeded the timeout")
+        raise HTTPException(504, "A verificação do pagamento excedeu o tempo limite. Tente novamente.") from exc
     except httpx.HTTPError as exc:
         logger.exception("Could not verify payment with the configured API")
         raise HTTPException(502, "Não foi possível confirmar o pagamento.") from exc
@@ -1157,7 +1172,15 @@ async def confirm_payment(oid: str, transaction_nsu: str, slug: str) -> dict:
             "payment_method": str(payment.get("capture_method") or "payment_api"),
             "status_detail": "approved",
         })
-    updated_order = await db.orders.find_one({"_id": ObjectId(oid)})
+    try:
+        updated_order = await asyncio.wait_for(
+            db.orders.find_one({"_id": ObjectId(oid)}),
+            timeout=10,
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(504, "A consulta do pedido excedeu o tempo limite. Tente novamente.") from exc
+    if not updated_order:
+        raise HTTPException(404, "Pedido não encontrado")
     return updated_order
 
 
