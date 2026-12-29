@@ -16,8 +16,12 @@ export const Footer = () => {
         <div className="mx-auto max-w-[1400px]">
           <div className="grid gap-12 md:grid-cols-3">
             <div>
-              <LogoMark className="h-14 w-14" />
-              <CadasturLogo className="mt-5 h-16 w-auto max-w-full object-contain" />
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+                <LogoMark className="h-10 w-10 shrink-0 object-contain" />
+                <div className="min-w-0 max-w-full sm:max-w-[260px]">
+                  <CadasturLogo className="h-10 w-auto max-w-full object-contain" />
+                </div>
+              </div>
               <p className="mt-6 max-w-xs text-sm leading-relaxed text-slate-400">
                 Viva Rota · Viagens, Destinos &amp; Experiências.
               </p>
