@@ -680,7 +680,10 @@ async def admin_excursions(_: dict = Depends(current_admin)):
 @api.get("/admin/excursions/archived")
 async def admin_archived_excursions(_: dict = Depends(current_admin)):
     docs = await db.excursions.find({"archived": True}).sort("date", 1).to_list(500)
-    return [excursion_out(d) for d in docs]
+    items = [excursion_out(doc) for doc in docs]
+    for item, doc in zip(items, docs):
+        item["active"] = doc.get("archived_active", True)
+    return items
 
 
 @api.post("/admin/excursions")
@@ -695,7 +698,19 @@ async def admin_create_excursion(body: ExcursionIn, _: dict = Depends(current_ad
 async def admin_update_excursion(eid: str, body: ExcursionIn, _: dict = Depends(current_admin)):
     if not ObjectId.is_valid(eid):
         raise HTTPException(404, "Excursão não encontrada")
-    doc = await db.excursions.find_one_and_update({"_id": ObjectId(eid)}, {"$set": body.model_dump()}, return_document=ReturnDocument.AFTER)
+    excursion_id = ObjectId(eid)
+    existing = await db.excursions.find_one({"_id": excursion_id})
+    if not existing:
+        raise HTTPException(404, "Excursão não encontrada")
+    updates = body.model_dump()
+    if existing.get("archived"):
+        updates["archived_active"] = body.active
+        updates["active"] = False
+    doc = await db.excursions.find_one_and_update(
+        {"_id": excursion_id},
+        {"$set": updates},
+        return_document=ReturnDocument.AFTER,
+    )
     if not doc:
         raise HTTPException(404, "Excursão não encontrada")
     invalidate_excursions_cache()

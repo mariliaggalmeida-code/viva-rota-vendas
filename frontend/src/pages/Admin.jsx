@@ -193,6 +193,14 @@ export default function Admin() {
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
+                        onClick={() => { setEditing(e); setFormOpen(true); }}
+                        data-testid={`admin-edit-archived-excursion-${e.id}`}
+                        className="flex items-center gap-1.5 rounded-full border border-white/15 px-4 py-2 text-sm hover:border-[#D4AF37]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" /> Editar
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => restore(e)}
                         data-testid={`admin-restore-excursion-${e.id}`}
                         className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 px-4 py-2 text-sm text-emerald-200 hover:bg-emerald-400/10"
