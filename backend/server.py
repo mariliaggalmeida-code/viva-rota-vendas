@@ -303,18 +303,6 @@ def payment_api_auth_headers() -> dict:
     return {header_name: credential, "Accept": "application/json"}
 
 
-def payment_is_configured() -> bool:
-    required = (
-        payment_api_key(),
-        payment_account_handle(),
-        os.environ.get("PAYMENT_API_KEY_HEADER", "").strip(),
-        os.environ.get("PAYMENT_CREATE_CHECKOUT_URL", "").strip(),
-        os.environ.get("PAYMENT_VERIFY_PAYMENT_URL", "").strip(),
-        os.environ.get("PAYMENT_WEBHOOK_URL", "").strip(),
-    )
-    return all(required)
-
-
 def configured_payment_url(variable: str, *, local_http: bool = False) -> str:
     value = os.environ.get(variable, "").strip().rstrip("/")
     try:
@@ -336,30 +324,6 @@ def configured_payment_url(variable: str, *, local_http: bool = False) -> str:
     return value
 
 
-def require_payment_configuration() -> None:
-    missing = [
-        variable
-        for variable, value in (
-            ("PAYMENT_API_KEY", payment_api_key()),
-            ("PAYMENT_ACCOUNT_HANDLE", payment_account_handle()),
-            ("PAYMENT_API_KEY_HEADER", os.environ.get("PAYMENT_API_KEY_HEADER", "").strip()),
-            ("PAYMENT_CREATE_CHECKOUT_URL", os.environ.get("PAYMENT_CREATE_CHECKOUT_URL", "").strip()),
-            ("PAYMENT_VERIFY_PAYMENT_URL", os.environ.get("PAYMENT_VERIFY_PAYMENT_URL", "").strip()),
-            ("PAYMENT_WEBHOOK_URL", os.environ.get("PAYMENT_WEBHOOK_URL", "").strip()),
-        )
-        if not value
-    ]
-    if missing:
-        raise HTTPException(
-            503,
-            "Pagamento indisponível: configure no servidor: " + ", ".join(missing) + ".",
-        )
-    payment_api_auth_headers()
-    configured_payment_url("PAYMENT_CREATE_CHECKOUT_URL")
-    configured_payment_url("PAYMENT_VERIFY_PAYMENT_URL")
-    configured_payment_url("PAYMENT_WEBHOOK_URL", local_http=True)
-
-
 def configured_frontend_url() -> str:
     front = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
     try:
@@ -379,6 +343,71 @@ def configured_frontend_url() -> str:
     ):
         raise HTTPException(503, "Pagamento indisponível: configure FRONTEND_URL como HTTPS ou localhost.")
     return front
+
+
+def payment_configuration_status() -> dict:
+    required = {
+        "PAYMENT_API_KEY": payment_api_key(),
+        "PAYMENT_ACCOUNT_HANDLE": payment_account_handle(),
+        "PAYMENT_API_KEY_HEADER": os.environ.get("PAYMENT_API_KEY_HEADER", "").strip(),
+        "PAYMENT_CREATE_CHECKOUT_URL": os.environ.get("PAYMENT_CREATE_CHECKOUT_URL", "").strip(),
+        "PAYMENT_VERIFY_PAYMENT_URL": os.environ.get("PAYMENT_VERIFY_PAYMENT_URL", "").strip(),
+        "PAYMENT_WEBHOOK_URL": os.environ.get("PAYMENT_WEBHOOK_URL", "").strip(),
+        "FRONTEND_URL": os.environ.get("FRONTEND_URL", "").strip(),
+    }
+    missing = [variable for variable, value in required.items() if not value]
+    invalid = []
+
+    for variable, value in (
+        ("PAYMENT_API_KEY", payment_api_key()),
+        ("PAYMENT_ACCOUNT_HANDLE", payment_account_handle()),
+    ):
+        if value.lower() in {"replace_with_server_api_key", "replace_with_payment_account_handle"}:
+            invalid.append(variable)
+
+    header_name = required["PAYMENT_API_KEY_HEADER"]
+    if header_name and not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", header_name):
+        invalid.append("PAYMENT_API_KEY_HEADER")
+    if "\r" in os.environ.get("PAYMENT_API_KEY_PREFIX", "") or "\n" in os.environ.get("PAYMENT_API_KEY_PREFIX", ""):
+        invalid.append("PAYMENT_API_KEY_PREFIX")
+
+    for variable, local_http in (
+        ("PAYMENT_CREATE_CHECKOUT_URL", False),
+        ("PAYMENT_VERIFY_PAYMENT_URL", False),
+        ("PAYMENT_WEBHOOK_URL", True),
+    ):
+        if required[variable]:
+            try:
+                configured_payment_url(variable, local_http=local_http)
+            except HTTPException:
+                invalid.append(variable)
+    if required["FRONTEND_URL"]:
+        try:
+            configured_frontend_url()
+        except HTTPException:
+            invalid.append("FRONTEND_URL")
+
+    return {
+        "configured": not missing and not invalid,
+        "missing": missing,
+        "invalid": sorted(set(invalid)),
+    }
+
+
+def payment_is_configured() -> bool:
+    return payment_configuration_status()["configured"]
+
+
+def require_payment_configuration() -> None:
+    status = payment_configuration_status()
+    if status["configured"]:
+        return
+    problems = []
+    if status["missing"]:
+        problems.append("variáveis obrigatórias ausentes: " + ", ".join(status["missing"]))
+    if status["invalid"]:
+        problems.append("variáveis com formato inválido: " + ", ".join(status["invalid"]))
+    raise HTTPException(503, "Pagamento indisponível: " + "; ".join(problems) + ".")
 
 
 async def set_order_status(order_id: str, status: str, extra: dict) -> None:
@@ -404,12 +433,21 @@ api = APIRouter(prefix="/api")
 
 @api.get("/")
 async def root():
-    return {"message": "Viva Rota API", "payments": "configured" if payment_is_configured() else "unavailable"}
+    status = payment_configuration_status()
+    return {
+        "message": "Viva Rota API",
+        "payments": "configured" if status["configured"] else "unavailable",
+        "payment_configuration": status,
+    }
 
 
 @api.get("/config")
 async def config():
-    return {"payment_mode": "payment_api" if payment_is_configured() else "unavailable"}
+    status = payment_configuration_status()
+    return {
+        "payment_mode": "payment_api" if status["configured"] else "unavailable",
+        "payment_configuration": status,
+    }
 
 
 @api.get("/excursions")
