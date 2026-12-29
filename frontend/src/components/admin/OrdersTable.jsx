@@ -1,5 +1,5 @@
 import { Fragment, useState } from "react";
-import { ChevronDown, Download, Loader2, MessageCircle, Trash2 } from "lucide-react";
+import { CheckCircle2, ChevronDown, Download, ExternalLink, Loader2, MessageCircle, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { Label } from "../ui/label";
@@ -12,6 +12,15 @@ const STATUS = {
   cancelled: ["Cancelado", "bg-rose-500/15 text-rose-300"],
   refunded: ["Estornado", "bg-rose-500/15 text-rose-300"],
   error: ["Erro", "bg-rose-500/15 text-rose-300"],
+};
+
+const safeReceiptUrl = (value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
+  } catch {
+    return "";
+  }
 };
 
 const ticketMsg = (o) =>
@@ -34,7 +43,26 @@ export const OrdersTable = ({ orders, onOrderDeleted }) => {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [authorizationCode, setAuthorizationCode] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [verifyingOrders, setVerifyingOrders] = useState(() => new Set());
   const list = orders.filter((o) => `${o.code} ${o.excursion_title} ${(o.passengers || []).map((p) => p.name).join(" ")}`.toLowerCase().includes(q.toLowerCase()));
+
+  const verifyPayment = async (order) => {
+    setVerifyingOrders((current) => new Set(current).add(order.id));
+    try {
+      const { data } = await api.post(`/admin/orders/${order.id}/verify-payment`);
+      if (data.status === "paid") toast.success(`Pagamento do pedido ${order.code} confirmado`);
+      else toast.info(`O pagamento do pedido ${order.code} ainda não foi confirmado`);
+      await onOrderDeleted();
+    } catch (err) {
+      toast.error(errMsg(err));
+    } finally {
+      setVerifyingOrders((current) => {
+        const next = new Set(current);
+        next.delete(order.id);
+        return next;
+      });
+    }
+  };
 
   const closeDeleteDialog = (nextOpen) => {
     if (nextOpen || deleting) return;
@@ -78,6 +106,7 @@ export const OrdersTable = ({ orders, onOrderDeleted }) => {
             {list.length === 0 && <tr><td colSpan={7} className="p-8 text-center text-slate-400">Nenhum pedido ainda.</td></tr>}
             {list.map((o) => {
               const [label, cls] = STATUS[o.status] || [o.status, "bg-white/10"];
+              const receiptUrl = safeReceiptUrl(o.receipt_url);
               return (
                 <Fragment key={o.id}>
                   <tr className="border-t border-white/5 text-slate-200" data-testid={`order-row-${o.code}`}>
@@ -92,7 +121,28 @@ export const OrdersTable = ({ orders, onOrderDeleted }) => {
                       </a>
                     </td>
                     <td className="p-4">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => verifyPayment(o)}
+                          disabled={verifyingOrders.has(o.id)}
+                          data-testid={`order-verify-payment-${o.code}`}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#D4AF37]/50 px-3 py-1.5 text-xs text-[#D4AF37] hover:bg-[#D4AF37]/10 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {verifyingOrders.has(o.id) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                          Verificar pagamento
+                        </button>
+                        {receiptUrl && (
+                          <a
+                            href={receiptUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            data-testid={`order-receipt-${o.code}`}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 px-3 py-1.5 text-xs text-emerald-200 hover:bg-emerald-400/10"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" /> Ver comprovante
+                          </a>
+                        )}
                         <button
                           onClick={() => { setDeleteTarget(o); setAuthorizationCode(""); }}
                           data-testid={`order-delete-${o.code}`}

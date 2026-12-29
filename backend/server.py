@@ -221,6 +221,9 @@ class Order(BaseDocument):
     preference_id: Optional[str] = None
     payment_id: Optional[str] = None
     payment_method: Optional[str] = None
+    receipt_url: Optional[str] = None
+    transaction_nsu: Optional[str] = None
+    slug: Optional[str] = None
     status_detail: Optional[str] = None
     seats_counted: bool = False
     method: str = "pix"
@@ -301,6 +304,23 @@ def payment_api_auth_headers() -> dict:
     prefix = os.environ.get("PAYMENT_API_KEY_PREFIX", "").strip()
     credential = f"{prefix} {payment_api_key()}".strip() if prefix else payment_api_key()
     return {header_name: credential, "Accept": "application/json"}
+
+
+PAYMENT_CHECK_FALLBACK_URL = "https://api.checkout.infinitepay.io/payment_check"
+
+
+def payment_verification_urls() -> list[str]:
+    configured_url = os.environ.get("PAYMENT_VERIFY_PAYMENT_URL", "").strip()
+    if configured_url:
+        try:
+            configured_url = configured_payment_url("PAYMENT_VERIFY_PAYMENT_URL")
+        except HTTPException:
+            logger.warning("Configured payment verification URL is invalid; using InfinitePay fallback")
+            return [PAYMENT_CHECK_FALLBACK_URL]
+        if configured_url != PAYMENT_CHECK_FALLBACK_URL:
+            return [configured_url, PAYMENT_CHECK_FALLBACK_URL]
+        return [configured_url]
+    return [PAYMENT_CHECK_FALLBACK_URL]
 
 
 def configured_payment_url(variable: str, *, local_http: bool = False) -> str:
@@ -674,7 +694,11 @@ async def create_payment_checkout(oid: str, order: Order, buyer: Passenger, fron
         await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {"status": "error"}})
         raise HTTPException(502, "A API de pagamento não retornou um link de checkout válido.")
     await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": {
-        "payment_id": str(data.get("slug") or ""), "payment_method": "payment_api", "pix_ticket_url": pay_url
+        "payment_id": str(data.get("slug") or ""),
+        "slug": str(data.get("slug") or "") or None,
+        "receipt_url": data.get("receipt_url"),
+        "payment_method": "payment_api",
+        "pix_ticket_url": pay_url,
     }})
     return pay_url
 
@@ -682,7 +706,7 @@ async def create_payment_checkout(oid: str, order: Order, buyer: Passenger, fron
 def public_order(o: dict) -> dict:
     d = Order.from_mongo(o).model_dump()
     keys = ("id", "code", "excursion_title", "excursion_date", "quantity", "amount", "subtotal", "discount", "coupon_code", "status", "mode", "method", "payment_method", "whatsapp",
-            "pix_qr_code", "pix_qr_base64", "pix_ticket_url", "pix_expires_at")
+            "pix_qr_code", "pix_qr_base64", "pix_ticket_url", "pix_expires_at", "receipt_url")
     return {k: d[k] for k in keys} | {
         "passenger_names": [p["name"] for p in d["passengers"]]}
 
@@ -934,6 +958,21 @@ async def admin_orders(_: dict = Depends(current_admin)):
     return [Order.from_mongo(d).model_dump() for d in docs]
 
 
+@api.post("/admin/orders/{oid}/verify-payment")
+async def admin_verify_payment(oid: str, _: dict = Depends(current_admin)):
+    if not ObjectId.is_valid(oid):
+        raise HTTPException(404, "Pedido não encontrado")
+    order = await db.orders.find_one({"_id": ObjectId(oid), "mode": "payment_api"})
+    if not order:
+        raise HTTPException(404, "Pedido não encontrado")
+    return Order.from_mongo(await confirm_payment(
+        oid,
+        str(order.get("transaction_nsu") or ""),
+        str(order.get("slug") or order.get("payment_id") or ""),
+        str(order.get("receipt_url") or ""),
+    )).model_dump()
+
+
 @api.delete("/admin/orders/{oid}")
 async def admin_delete_order(
     oid: str,
@@ -1094,6 +1133,7 @@ async def payment_webhook(request: Request):
         oid,
         str(body.get("transaction_nsu") or ""),
         str(body.get("invoice_slug") or body.get("slug") or ""),
+        str(body.get("receipt_url") or ""),
     )
     return {"success": True}
 
@@ -1112,15 +1152,18 @@ async def confirm_payment_return(oid: str, request: Request):
         oid,
         str(body.get("transaction_nsu") or ""),
         str(body.get("slug") or body.get("invoice_slug") or ""),
+        str(body.get("receipt_url") or ""),
     )
     return public_order(order)
 
 
-async def confirm_payment(oid: str, transaction_nsu: str, slug: str) -> dict:
+async def confirm_payment(oid: str, transaction_nsu: str, slug: str, receipt_url: str = "") -> dict:
     if not transaction_nsu or not slug:
         raise HTTPException(400, "Dados de pagamento incompletos")
-    require_payment_configuration()
     account_handle = payment_account_handle()
+    if not payment_api_key() or not account_handle:
+        raise HTTPException(503, "Pagamento indisponível: configure PAYMENT_API_KEY e PAYMENT_ACCOUNT_HANDLE.")
+    headers = payment_api_auth_headers()
     try:
         order = await asyncio.wait_for(
             db.orders.find_one({"_id": ObjectId(oid), "mode": "payment_api"}),
@@ -1131,35 +1174,59 @@ async def confirm_payment(oid: str, transaction_nsu: str, slug: str) -> dict:
     if not order:
         raise HTTPException(404, "Pedido não encontrado")
 
+    payment_details = {
+        "transaction_nsu": transaction_nsu,
+        "slug": slug,
+    }
+    if receipt_url:
+        payment_details["receipt_url"] = receipt_url
+    await db.orders.update_one({"_id": ObjectId(oid)}, {"$set": payment_details})
+
     payload = {
         "handle": account_handle,
         "order_nsu": oid,
         "transaction_nsu": transaction_nsu,
         "slug": slug,
     }
-    verification_url = configured_payment_url("PAYMENT_VERIFY_PAYMENT_URL")
-    headers = payment_api_auth_headers()
-    try:
-        status_code, body_text = await asyncio.wait_for(
-            asyncio.to_thread(
-                _call_payment_verification, payload, headers, verification_url
-            ),
-            timeout=25,
+    payment = None
+    last_error = None
+    for verification_url in payment_verification_urls():
+        try:
+            status_code, body_text = await asyncio.wait_for(
+                asyncio.to_thread(
+                    _call_payment_verification, payload, headers, verification_url
+                ),
+                timeout=25,
+            )
+        except asyncio.TimeoutError as exc:
+            last_error = exc
+            logger.warning("Payment verification request timed out for %s", verification_url)
+            continue
+        except httpx.HTTPError as exc:
+            last_error = exc
+            logger.warning("Could not reach payment verification URL %s: %s", verification_url, exc)
+            continue
+        if status_code >= 300:
+            last_error = HTTPException(502, "A API de pagamento não conseguiu confirmar o pagamento.")
+            logger.error("Payment verification API error (%s): %s", status_code, body_text[:500])
+            continue
+        try:
+            payment = json.loads(body_text)
+            break
+        except json.JSONDecodeError as exc:
+            last_error = exc
+            logger.error("Payment verification API returned invalid JSON: %s", body_text[:500])
+    if payment is None:
+        if isinstance(last_error, asyncio.TimeoutError):
+            raise HTTPException(504, "A verificação do pagamento excedeu o tempo limite. Tente novamente.") from last_error
+        logger.error("Could not verify payment with either payment API URL: %s", last_error)
+        raise HTTPException(502, "Não foi possível confirmar o pagamento.") from last_error
+
+    if isinstance(payment, dict) and payment.get("receipt_url"):
+        await db.orders.update_one(
+            {"_id": ObjectId(oid)},
+            {"$set": {"receipt_url": str(payment["receipt_url"])}},
         )
-    except asyncio.TimeoutError as exc:
-        logger.warning("Payment verification request exceeded the timeout")
-        raise HTTPException(504, "A verificação do pagamento excedeu o tempo limite. Tente novamente.") from exc
-    except httpx.HTTPError as exc:
-        logger.exception("Could not verify payment with the configured API")
-        raise HTTPException(502, "Não foi possível confirmar o pagamento.") from exc
-    if status_code >= 300:
-        logger.error("Payment verification API error (%s): %s", status_code, body_text[:500])
-        raise HTTPException(502, "A API de pagamento não conseguiu confirmar o pagamento.")
-    try:
-        payment = json.loads(body_text)
-    except json.JSONDecodeError as exc:
-        logger.error("Payment verification API returned invalid JSON: %s", body_text[:500])
-        raise HTTPException(502, "A API de pagamento retornou uma resposta inválida.") from exc
     expected_amount = int(round(float(order["amount"]) * 100))
     if (
         isinstance(payment, dict)
